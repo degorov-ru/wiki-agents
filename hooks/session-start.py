@@ -83,10 +83,51 @@ def _read_recent_daily(daily_dir: Path, max_lines: int) -> str:
     logs = [path for path in sorted(daily_dir.glob("*.md"))
             if _safe_file(path, daily_dir) is not None]
     if logs:
-        lines = logs[-1].read_text(encoding="utf-8").splitlines()
+        text = logs[-1].read_text(encoding="utf-8")
+        if "<!-- chat:" in text:
+            return _day_index(text, f"daily/{logs[-1].name}")
+        lines = text.splitlines()
         tail = lines[-max_lines:] if len(lines) > max_lines else lines
         return "\n".join(tail)
     return "(no recent daily log)"
+
+
+DAY_INDEX_MAX_CHARS = 5_000
+DIMA_LINES_PER_CHAT = 3
+
+
+def _day_index(text: str, rel: str) -> str:
+    """Table of contents of the day's per-chat digests.
+
+    Each chat: title, what it is about, Dima's latest lines. Details and reasons
+    stay in the chat's section; the agent opens it only when its task touches it.
+    """
+    import re
+
+    chats = []
+    for m in re.finditer(r"<!-- chat:([^ ]+) -->\n(.*?)<!-- /chat:\1 -->", text, re.S):
+        body = m.group(2)
+        title = next((l[len("## Чат: "):] for l in body.splitlines() if l.startswith("## Чат: ")), m.group(1))
+        about = next((l.split(": ", 1)[1] for l in body.splitlines()
+                      if l.startswith(("- О чём: ", "- Ранее: "))), "")
+        dima = [l for l in body.splitlines() if re.match(r"- \d\d:\d\d Дима: ", l)]
+        chats.append([title, about[:200], [l[:220] for l in dima[-DIMA_LINES_PER_CHAT:]]])
+
+    def render() -> str:
+        out = [f"Сегодняшние чаты ({len(chats)}). Подробности, причины и решения: раздел чата в `{rel}`. "
+               "Открой его, только если твоя задача касается этой темы."]
+        for title, about, dima in chats:
+            out.append(f"\n### {title}" + (f"\n{about}" if about else ""))
+            out.extend(dima)
+        return "\n".join(out)
+
+    rendered = render()
+    for chat in chats:  # oldest chats lose Dima lines first
+        if len(rendered) <= DAY_INDEX_MAX_CHARS:
+            break
+        chat[2] = []
+        rendered = render()
+    return rendered[:DAY_INDEX_MAX_CHARS]
 
 
 def _maybe_trigger_compilation(project_dir: Path) -> None:

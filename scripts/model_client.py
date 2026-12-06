@@ -67,25 +67,41 @@ def _run(engine: str, prompt: str, cwd: Path, max_turns: int, tools: tuple[str, 
     return run_haiku(prompt, cwd, writable=False, max_turns=max_turns, json_schema=json_schema)
 
 
-def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[str, ...] = (), json_schema: dict | None = None, prefer_fallback: bool = False) -> dict:
-    from alerts import notify
+def engine_chain(prefer: str | None = None, prefer_fallback: bool = False) -> list[str]:
+    """Engines to try in order: preferred, configured primary and fallback, then the rest.
 
-    prompt, redacted = redact_sensitive(prompt)
+    Any engine whose subscription lapsed simply fails and the next one is tried, so
+    memory keeps working while at least one CLI is signed in.
+    """
     primary, fallback = load_engines()
     if prefer_fallback and fallback:
         primary, fallback = fallback, primary
-    result = _attempt(primary, prompt, cwd, max_turns, tools, json_schema)
-    if result.get("ok") or not fallback:
-        result["redacted"] = redacted
-        return result
-    notify(cwd, primary.title(), str(result.get("error") or "unknown error"))
-    second = _attempt(fallback, prompt, cwd, max_turns, tools, json_schema)
-    second["fallback_from"] = primary
-    second["primary_error"] = result.get("error")
-    if not second.get("ok"):
-        notify(cwd, fallback.title(), str(second.get("error") or "unknown error"))
-    second["redacted"] = redacted
-    return second
+    chain: list[str] = []
+    for engine in (prefer, primary, fallback, *ENGINES):
+        if engine in ENGINES and engine not in chain:
+            chain.append(engine)
+    return chain
+
+
+def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[str, ...] = (), json_schema: dict | None = None, prefer_fallback: bool = False, prefer: str | None = None) -> dict:
+    from alerts import notify
+
+    prompt, redacted = redact_sensitive(prompt)
+    chain = engine_chain(prefer, prefer_fallback)
+    errors: list[str] = []
+    result: dict = {}
+    for engine in chain:
+        result = _attempt(engine, prompt, cwd, max_turns, tools, json_schema)
+        if result.get("ok"):
+            break
+        errors.append(f"{engine}: {result.get('error') or 'unknown error'}")
+    if errors and len(errors) < len(chain):
+        result["fallback_from"] = chain[0]
+        result["primary_error"] = errors[0]
+    if not result.get("ok"):
+        notify(cwd, "Memory", "; ".join(errors))
+    result["redacted"] = redacted
+    return result
 
 
 def _attempt(engine: str, prompt: str, cwd: Path, max_turns: int, tools: tuple[str, ...], json_schema: dict | None = None) -> dict:

@@ -42,7 +42,10 @@ Conversation -> Claude SessionEnd/PreCompact or Codex Stop hooks -> flush.py ext
 ```
 
 - **Hooks** capture conversations automatically (Claude session end/pre-compaction and Codex Stop)
-- **flush.py** calls the configured memory engine to decide what's worth saving, retains failed inputs for retry, and after 04:00 triggers compilation automatically
+- **flush.py** keeps one section per chat in the day's log and appends a timestamped digest of the new turns: `- HH:MM Дима: ...` (the user's words, nearly verbatim, with reasons), `- HH:MM Агент: ...` (gist), `- HH:MM Другой агент: ...` (messages other agents sent into the chat). The model sees only the new turns plus the last 10 digest lines, so nothing is repeated and a short "да" is attributed correctly. A chat continued on another day starts with an "Ранее" recap and links to the source chat and the previous day's log. Service inserts are dropped; long agent replies are clipped to their start and end. Retains failed inputs for retry and after 04:00 triggers compilation automatically
+- **Engines:** a Claude chat is digested by Haiku, a Codex chat by Luna (GPT); if that engine fails (e.g. lapsed subscription), the configured primary/fallback and then every other engine are tried in turn
+- **SessionStart** injects a table of contents of today's chats (what each is about and Dima's latest lines); the agent opens a chat's section only when its task touches that topic
+- **Automated runs:** scripts that call `claude -p` or `codex exec` inside a project must set `CLAUDE_INVOKED_BY=<name>` in the child environment, otherwise the hooks digest their prompts as a chat
 - **compile.py** selects articles before editing their complete text. Exact fragment edits preserve unrelated facts; code owns metadata, the catalog and atomic publication. A content audit blocks factual errors; completeness warnings are recorded separately. Verified chunks survive interrupted retries for identical inputs and compiler versions. Inherited nonstandard references remain explicitly unvalidated in `legacy_sources`.
 - **query.py** reformulates the question across languages, searches full article text, and selects relevant articles using bounded excerpts; missing legacy status does not imply unconfirmed facts
 - **lint.py** checks links, sources, schema, staleness, and optional contradictions

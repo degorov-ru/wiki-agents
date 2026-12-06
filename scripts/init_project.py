@@ -88,7 +88,8 @@ At the start of meaningful work:
 
 1. Read `ACCESS.md` if it exists, especially before any remote or production work.
 2. Read `wiki/index.md`.
-3. Read the most recent `daily/YYYY-MM-DD.md` if it exists.
+3. Today's chats are listed at session start. Open a chat's section in today's
+   `daily/` only when your task touches that topic; do not read older daily files.
 4. Open any relevant pages under `wiki/concepts/`, `wiki/connections/`, or
    `wiki/qa/` before answering from memory.
 
@@ -102,14 +103,14 @@ this `AGENTS.md` automatically when substantial work starts.
 
 When Claude Code and Codex are open at the same time, treat `daily/` as the
 shared append-only activity log. Before making project decisions or writing
-wiki pages, reread `wiki/index.md` and the tail of today's `daily/` log.
+wiki pages, reread `wiki/index.md` and the relevant chat sections of today's `daily/` log.
 
 ## Agent shutdown / memory writeback
 
 Before ending a substantial turn or session, preserve useful knowledge:
 
-1. Append a concise entry to `daily/YYYY-MM-DD.md` with decisions, commands,
-   gotchas, and next actions.
+1. Do not write to `daily/` yourself: hooks add a per-chat digest of this chat
+   (who said what, decisions, reasons) automatically.
 2. If stable project knowledge changed, update or create the relevant wiki page.
 3. Keep `wiki/index.md` and `wiki/log.md` in sync with wiki changes.
 

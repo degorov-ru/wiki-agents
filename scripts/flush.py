@@ -202,7 +202,11 @@ What to keep:
 - Agent lines: at most 2 short sentences: key finding, proposal (marked as such), what it
   did, what it asked. Keep numbers. Drop its explanations and reasoning.
 - Other agent lines: one sentence with the task.
-- Dima lines: keep every point he made, short.
+- Dima lines: his own words, nearly verbatim. Only drop filler words and fix obvious
+  voice-typing errors. Never rephrase his decision, condition or reason into your words.
+- Keep the reason for every decision and refusal (his or the agent's), in a few words.
+- A one-off request is not a standing rule unless Dima says "всегда", "запомни",
+  "впредь" or similar. Do not infer preferences from his tone.
 - Merge several consecutive turns of one speaker into one line. Use the time of the first.
 
 What to drop: greetings, "ок", "продолжай", progress chatter, command output, code,
@@ -231,12 +235,21 @@ def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: 
 
     from model_client import run_text_prompt
 
-    result = run_text_prompt(prompt, PROJECT_DIR, max_turns=2)
+    result = run_text_prompt(prompt, PROJECT_DIR, max_turns=2, prefer=_engine_for(_AGENT))
     if not result.get("ok"):
         return "", result
     if redacted:
         result["redacted"] = True
     return str(result.get("text") or ""), result
+
+
+# The chat's own provider digests it: Claude chats -> Haiku, Codex chats -> Luna (GPT).
+AGENT_ENGINES = {"claude": "haiku", "codex": "luna"}
+_AGENT = "claude"
+
+
+def _engine_for(agent: str) -> str | None:
+    return AGENT_ENGINES.get(agent)
 
 
 def _parse_digest(text: str) -> tuple[str, str, list[str]]:
@@ -282,7 +295,9 @@ def write_digest(chat_id: str, agent: str, daily_date: str, title: str, about: s
 
 def flush_digest(context: str, flush_id: str) -> tuple[bool, dict]:
     """Digest new turns and add them to this chat's section of today's daily log."""
+    global _AGENT
     chat_id, agent = _chat_id(flush_id)
+    _AGENT = agent
     daily_date = os.environ.get("CMC_DAILY_DATE", datetime.now().astimezone().strftime("%Y-%m-%d"))
     title, context = _split_title(context)
     if not context:

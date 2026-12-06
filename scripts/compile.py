@@ -364,6 +364,8 @@ Daily logs may hold per-chat digests: "## Чат:" sections with timestamped lin
 the user's words. An agent line is a proposal or finding, a decision only if a later Дима line
 accepts it. "Другой агент" lines are never the user's decisions. A later Дима line overrides
 earlier lines on the same subject ("поправка" lines especially): never keep the corrected claim.
+A one-off request is not a standing rule unless the user says "always"/"всегда"/"запомни".
+Never infer preferences from tone or topics.
 Only "Decided by User" items (or a user's explicit choice visible in the source) are decisions.
 "Proposed by Agent" items are proposals: never write them as active decisions. Legacy "Decisions Made"
 sections may contain agent suggestions; treat an item as a decision only if the user clearly decided it.

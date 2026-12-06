@@ -17,9 +17,25 @@ from pathlib import Path
 from path_safety import atomic_write_text
 
 _T3_RELAY = re.compile(r"^\[T3 Code: the agent in T3 thread [^\]]*\]\s*")
+_OTHER_AGENT = re.compile(
+    r"^(Another Claude session sent a message|<agent-message\b|Delegated task node:)")
 _SERVICE_BLOCK = re.compile(
     r"<(system-reminder|local-command-stdout|local-command-caveat|command-name|"
-    r"command-message|command-args|task-notification)>.*?</\1>", re.S)
+    r"command-message|command-args|task-notification)\b[^>]*>.*?</\1>", re.S)
+# Whole messages that are machinery, not conversation.
+_SERVICE_MESSAGE = re.compile(
+    r"^(This session is being continued from a previous conversation|"
+    r"Base directory for this skill:|Context handoff \(|Caveat: The messages below)")
+USER_MAX = 4000
+AGENT_MAX = 1500
+
+
+def _clip(text: str, limit: int) -> str:
+    """Keep the start and the end (where conclusions and questions usually are)."""
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return f"{text[:half].rstrip()}\n[...сокращено {len(text) - limit} знаков...]\n{text[-half:].lstrip()}"
 
 
 def _local_time(ts: object) -> str:
@@ -38,10 +54,13 @@ def format_turn(label: str, text: str, ts: object = None) -> str | None:
     another agent relayed through T3 is labelled as an agent, never as the user.
     """
     text = _SERVICE_BLOCK.sub("", text).strip()
+    if not text or _SERVICE_MESSAGE.match(text):
+        return None
     if label == "User" and _T3_RELAY.match(text):
         label, text = "Other agent", _T3_RELAY.sub("", text, count=1).strip()
-    if not text:
-        return None
+    elif label == "User" and _OTHER_AGENT.match(text):
+        label = "Other agent"
+    text = _clip(text, USER_MAX if label == "User" else AGENT_MAX)
     hhmm = _local_time(ts)
     return f"**{label}{f' [{hhmm}]' if hhmm else ''}:** {text}\n"
 
