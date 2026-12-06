@@ -366,6 +366,10 @@ sections may contain agent suggestions; treat an item as a decision only if the 
 If the catalog has module articles (concepts/modul-*), put each user decision into the matching module:
 rewrite its current-state section and append a dated history line (date, who, what, source).
 Record rejected options as "not used now" with reason and revisit conditions, never as permanent bans.
+In module articles keep agent proposals the user neither accepted nor rejected in an "Открытые предложения"
+section (date, what, why); delete a proposal once the user rejected or replaced it, move it to the current
+state once accepted. If a user decision REVERSES a module's "not used now" item or flips its current state,
+do not apply it: add it to a "Ждёт подтверждения" section of that module with date and source instead.
 Use Russian for new prose; preserve old prose, identifiers, paths and quoted messages.
 Code maintains sources, updated dates and missing kind/status fields. Do not duplicate metadata.
 New articles require YAML frontmatter with title, kind, status, updated, sources and a concise body.
