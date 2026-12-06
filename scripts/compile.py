@@ -359,6 +359,13 @@ PASS are history, not pending tasks. A decision does not prove implementation, t
 For backfilled older sources, newer PRIMARY evidence in existing articles remains current.
 Event dates come only from source evidence. Do not infer dates from build timestamps.
 Extract durable numeric details and conditions exactly. Ignore disposable steps and rejected suggestions.
+Only "Decided by User" items (or a user's explicit choice visible in the source) are decisions.
+"Proposed by Agent" items are proposals: never write them as active decisions. Legacy "Decisions Made"
+sections may contain agent suggestions; treat an item as a decision only if the user clearly decided it.
+"Corrections by User" override conflicting earlier statements: fix them in ALL selected articles.
+If the catalog has module articles (concepts/modul-*), put each user decision into the matching module:
+rewrite its current-state section and append a dated history line (date, who, what, source).
+Record rejected options as "not used now" with reason and revisit conditions, never as permanent bans.
 Use Russian for new prose; preserve old prose, identifiers, paths and quoted messages.
 Code maintains sources, updated dates and missing kind/status fields. Do not duplicate metadata.
 New articles require YAML frontmatter with title, kind, status, updated, sources and a concise body.

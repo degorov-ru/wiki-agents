@@ -132,8 +132,14 @@ Format your response as a structured daily log entry with these sections:
 **Key Exchanges:**
 - [Important Q&A or discussions]
 
-**Decisions Made:**
-- [Any decisions with rationale]
+**Decided by User:**
+- [Only what the USER explicitly decided or confirmed, with rationale and date]
+
+**Proposed by Agent (not decided):**
+- [Assistant suggestions or conclusions the user did not explicitly confirm]
+
+**Corrections by User:**
+- [Assistant claims the user said were wrong, and the correct version]
 
 **Lessons Learned:**
 - [Gotchas, patterns, or insights discovered]
@@ -148,6 +154,15 @@ Skip anything that is:
 
 Preserve exact names, ports, IDs, and other values when they are part of a
 durable fact or decision; do not replace them with vague references.
+
+Attribution rules (critical):
+- An assistant suggestion is NEVER a decision. Put it under "Proposed by Agent"
+  even if it sounds final, unless the user explicitly agreed ("да", "согласен",
+  "делай", or restated it as their own choice).
+- If the user rejected or corrected an assistant claim, record it only under
+  "Corrections by User". Do not repeat the wrong claim as a fact anywhere else.
+- A rejected option is not a permanent ban: record why it was rejected and,
+  if stated, when it may be reconsidered.
 
 Only include sections that have actual content. If nothing is worth saving,
 respond with exactly: FLUSH_OK

@@ -46,9 +46,14 @@ Each file follows this format:
 - Decided to use Z approach because...
 - Discovered that W doesn't work when...
 
-**Decisions Made:**
-- Chose library X over Y because...
-- Architecture: went with pattern Z
+**Decided by User:**
+- User chose library X over Y because...
+
+**Proposed by Agent (not decided):**
+- Assistant suggested pattern Z; user has not confirmed
+
+**Corrections by User:**
+- Assistant said A; user corrected: actually B
 
 **Lessons Learned:**
 - Always do X before Y to avoid...
