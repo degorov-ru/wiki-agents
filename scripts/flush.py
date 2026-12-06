@@ -22,6 +22,7 @@ if len(sys.argv) >= 4:
     os.environ["CMC_PROJECT_DIR"] = sys.argv[3]
 
 import hashlib
+import re
 import json
 import logging
 import time
@@ -70,32 +71,30 @@ def save_flush_state(state: dict) -> None:
 
 def append_to_daily_log(content: str, section: str = "Session", session_id: str = "unknown",
                         event_key: str | None = None) -> bool:
-    """Append content to today's daily log inside the current project."""
+    """Legacy free-form entry (kept for tools that still write one)."""
     today = datetime.now(timezone.utc).astimezone()
     daily_date = os.environ.get("CMC_DAILY_DATE", today.strftime("%Y-%m-%d"))
-    log_path = DAILY_DIR / f"{daily_date}.md"
-    lock_path = STATE_DIR / "daily.lock"
-
-    if log_path.is_symlink() or lock_path.is_symlink():
-        raise ValueError("unsafe daily log path")
-
-    if not log_path.exists():
-        DAILY_DIR.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(
-            f"# Daily Log: {daily_date}\n\n## Sessions\n\n## Memory Maintenance\n\n",
-            encoding="utf-8",
-        )
-
-    time_str = today.strftime("%H:%M")
     identity = f"{daily_date}\0{event_key or content}"
     event_id = f"m-{daily_date.replace('-', '')}-{hashlib.sha256(identity.encode()).hexdigest()[:10]}"
     entry = (
-        f"### {event_id} | {section} ({time_str})\n\n"
+        f"### {event_id} | {section} ({today.strftime('%H:%M')})\n\n"
         f"**Session:** `{session_id}`  \n"
         f"**Evidence:** model summary; original transcript may be unavailable\n\n"
         f"{content}\n\n"
     )
+    return _edit_daily(daily_date, lambda text: None if event_id in text else text + entry)
 
+
+def _daily_path(daily_date: str) -> Path:
+    return DAILY_DIR / f"{daily_date}.md"
+
+
+def _edit_daily(daily_date: str, change) -> bool:
+    """Apply change(text) -> new text|None to a daily log under the daily lock."""
+    log_path = _daily_path(daily_date)
+    lock_path = STATE_DIR / "daily.lock"
+    if log_path.is_symlink() or lock_path.is_symlink():
+        raise ValueError("unsafe daily log path")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+", encoding="utf-8") as lock:
         if sys.platform != "win32":
@@ -107,9 +106,14 @@ def append_to_daily_log(content: str, section: str = "Session", session_id: str 
 
             msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
         try:
-            if event_id in log_path.read_text(encoding="utf-8"):
+            if not log_path.exists():
+                DAILY_DIR.mkdir(parents=True, exist_ok=True)
+                log_path.write_text(f"# Daily Log: {daily_date}\n\n", encoding="utf-8")
+            text = log_path.read_text(encoding="utf-8")
+            new = change(text)
+            if new is None or new == text:
                 return False
-            append_text(log_path, entry)
+            atomic_write_text(log_path, new)
         finally:
             if sys.platform != "win32":
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
@@ -118,58 +122,112 @@ def append_to_daily_log(content: str, section: str = "Session", session_id: str 
     return True
 
 
-def run_flush(context: str) -> tuple[str, dict]:
-    """Use Grok to extract important knowledge from conversation context."""
+# --- per-chat digest -------------------------------------------------------
+
+LOOKBACK_DAYS = 14
+TAIL_LINES = 10
+
+
+def _chat_id(flush_id: str) -> tuple[str, str]:
+    """(chat id, agent) from the flush id: 'codex-<id>' for Codex, bare id for Claude."""
+    if flush_id.startswith("codex-"):
+        return flush_id[len("codex-"):], "codex"
+    return flush_id, "claude"
+
+
+def _markers(chat_id: str) -> tuple[str, str]:
+    return f"<!-- chat:{chat_id} -->", f"<!-- /chat:{chat_id} -->"
+
+
+def _section(text: str, chat_id: str) -> str | None:
+    start, end = _markers(chat_id)
+    i = text.find(start)
+    if i < 0:
+        return None
+    j = text.find(end, i)
+    return text[i:j if j >= 0 else len(text)]
+
+
+def _previous_section(chat_id: str, daily_date: str) -> tuple[str, str] | None:
+    """Latest earlier day that has this chat: (date, section)."""
+    day = datetime.strptime(daily_date, "%Y-%m-%d")
+    from datetime import timedelta
+    for back in range(1, LOOKBACK_DAYS + 1):
+        d = (day - timedelta(days=back)).strftime("%Y-%m-%d")
+        path = _daily_path(d)
+        if path.is_file() and not path.is_symlink():
+            sec = _section(path.read_text(encoding="utf-8"), chat_id)
+            if sec:
+                return d, sec
+    return None
+
+
+def _bullets(section: str) -> list[str]:
+    import re
+    return [line for line in section.splitlines() if re.match(r"- \d\d:\d\d ", line)]
+
+
+def _split_title(context: str) -> tuple[str, str]:
+    title = ""
+    kept = []
+    for line in context.splitlines():
+        if line.startswith("**Chat title:**"):
+            title = line[len("**Chat title:**"):].strip()
+        else:
+            kept.append(line)
+    return title, "\n".join(kept).strip()
+
+
+DIGEST_RULES = """You turn a chunk of a work chat into a short timestamped digest for the daily log.
+The chat is between Dima (the user) and an AI agent. Write in Russian.
+
+Output format, nothing else:
+ABOUT: <1-2 sentences: what problem Dima came with and what is being solved>   (only if asked below)
+EARLIER: <2-4 sentences: decisions, open proposals and status from the previous days>   (only if asked below)
+- HH:MM Дима: <gist of his message>
+- HH:MM Агент: <gist of the agent message>
+
+Who is who (critical):
+- "User" turns are Dima. "Assistant" turns are the agent ("Агент").
+- "Other agent" turns are messages another agent sent into this chat. Write them as
+  "Другой агент", never as Дима. They are tasks or reports, not Dima's decisions.
+- Never put an agent idea into a Дима line. If Dima only says "да"/"делай"/"согласен",
+  write what he agreed to, e.g. "Дима: согласен с вариантом X (выжимка по репликам)".
+
+What to keep:
+- Every decision, agreement, refusal, condition, correction, number, date, name, path,
+  amount and deadline. Keep exact values.
+- If Dima says an earlier statement was wrong, write the line as
+  "Дима: поправка: <what was wrong> -> <correct version>".
+- Agent lines: at most 2 short sentences: key finding, proposal (marked as such), what it
+  did, what it asked. Keep numbers. Drop its explanations and reasoning.
+- Other agent lines: one sentence with the task.
+- Dima lines: keep every point he made, short.
+- Merge several consecutive turns of one speaker into one line. Use the time of the first.
+
+What to drop: greetings, "ок", "продолжай", progress chatter, command output, code,
+repetitions of what the recent digest already says.
+
+Do not repeat lines that are already in the recent digest below.
+If the chunk adds nothing worth keeping, answer exactly: FLUSH_OK
+"""
+
+
+def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: str = "") -> tuple[str, dict]:
+    """Ask the memory model for a timestamped digest of the new chat turns."""
     context, redacted = redact_sensitive(context)
-    prompt = f"""Review the conversation context below and respond with a concise summary
-of important items that should be preserved in the daily log.
-Do NOT use any tools — just return plain text.
-
-Format your response as a structured daily log entry with these sections:
-
-**Context:** [One line about what the user was working on]
-
-**Key Exchanges:**
-- [Important Q&A or discussions]
-
-**Decided by User:**
-- [Only what the USER explicitly decided or confirmed, with rationale and date]
-
-**Proposed by Agent (not decided):**
-- [Assistant suggestions or conclusions the user did not explicitly confirm]
-
-**Corrections by User:**
-- [Assistant claims the user said were wrong, and the correct version]
-
-**Lessons Learned:**
-- [Gotchas, patterns, or insights discovered]
-
-**Action Items:**
-- [Follow-ups or TODOs mentioned]
-
-Skip anything that is:
-- Routine tool calls or file reads
-- Content that's trivial or obvious
-- Trivial back-and-forth or clarification exchanges
-
-Preserve exact names, ports, IDs, and other values when they are part of a
-durable fact or decision; do not replace them with vague references.
-
-Attribution rules (critical):
-- An assistant suggestion is NEVER a decision. Put it under "Proposed by Agent"
-  even if it sounds final, unless the user explicitly agreed ("да", "согласен",
-  "делай", or restated it as their own choice).
-- If the user rejected or corrected an assistant claim, record it only under
-  "Corrections by User". Do not repeat the wrong claim as a fact anywhere else.
-- A rejected option is not a permanent ban: record why it was rejected and,
-  if stated, when it may be reconsidered.
-
-Only include sections that have actual content. If nothing is worth saving,
-respond with exactly: FLUSH_OK
-
-## Conversation Context
-
-{context}"""
+    asks = []
+    if ask_about:
+        asks.append("This is the first record of this chat: write the ABOUT line.")
+    if earlier:
+        asks.append("The chat continues from an earlier day: write the EARLIER line from the "
+                    "previous digest below.")
+    prompt = DIGEST_RULES + "\n" + ("\n".join(asks) or "Do not write ABOUT or EARLIER lines.")
+    if earlier:
+        prompt += "\n\n## Previous days digest (data)\n" + earlier
+    if recent:
+        prompt += "\n\n## Recent digest of this chat (data, already saved)\n" + recent
+    prompt += "\n\n## New chat turns (data)\n" + context
 
     from model_client import run_text_prompt
 
@@ -179,6 +237,70 @@ respond with exactly: FLUSH_OK
     if redacted:
         result["redacted"] = True
     return str(result.get("text") or ""), result
+
+
+def _parse_digest(text: str) -> tuple[str, str, list[str]]:
+    about = earlier = ""
+    lines: list[str] = []
+    for raw in text.strip().splitlines():
+        line = raw.strip()
+        if line.upper().startswith("ABOUT:"):
+            about = line[6:].strip()
+        elif line.upper().startswith("EARLIER:"):
+            earlier = line[8:].strip()
+        elif re.match(r"- \d\d:\d\d ", line):
+            lines.append(line)
+    return about, earlier, lines
+
+
+def write_digest(chat_id: str, agent: str, daily_date: str, title: str, about: str,
+                 earlier: str, prev_date: str | None, lines: list[str]) -> bool:
+    start, end = _markers(chat_id)
+    body = "\n".join(lines) + "\n"
+
+    def change(text: str) -> str:
+        i = text.find(start)
+        if i >= 0:
+            j = text.find(end, i)
+            if j < 0:
+                return text.rstrip("\n") + "\n" + body + end + "\n"
+            return text[:j] + body + text[j:]
+        resume = "codex resume" if agent == "codex" else "claude --resume"
+        head = f"## Чат: {title or about[:80] or chat_id}\n\n"
+        meta = [f"- Исходный чат: {agent}, `{resume} {chat_id}`"]
+        if prev_date:
+            meta.append(f"- Начат {prev_date}, выжимка за тот день: daily/{prev_date}.md")
+        if about:
+            meta.append(f"- О чём: {about}")
+        if earlier:
+            meta.append(f"- Ранее: {earlier}")
+        return (text.rstrip("\n") + "\n\n" + start + "\n" + head + "\n".join(meta) + "\n\n"
+                + body + end + "\n")
+
+    return _edit_daily(daily_date, change)
+
+
+def flush_digest(context: str, flush_id: str) -> tuple[bool, dict]:
+    """Digest new turns and add them to this chat's section of today's daily log."""
+    chat_id, agent = _chat_id(flush_id)
+    daily_date = os.environ.get("CMC_DAILY_DATE", datetime.now().astimezone().strftime("%Y-%m-%d"))
+    title, context = _split_title(context)
+    if not context:
+        return False, {"ok": True, "text": "FLUSH_OK"}
+    today_path = _daily_path(daily_date)
+    current = _section(today_path.read_text(encoding="utf-8"), chat_id) if today_path.is_file() else None
+    prev = None if current else _previous_section(chat_id, daily_date)
+    recent = "\n".join(_bullets(current or (prev[1] if prev else ""))[-TAIL_LINES:])
+    response, result = run_flush(
+        context, recent=recent, ask_about=current is None and prev is None,
+        earlier=prev[1] if prev else "")
+    if not result.get("ok") or response.strip() == "FLUSH_OK":
+        return False, result
+    about, earlier, lines = _parse_digest(response)
+    if not lines and current is not None:
+        return False, result
+    return write_digest(chat_id, agent, daily_date, title, about, earlier,
+                        prev[0] if prev else None, lines), result
 
 
 def maybe_trigger_compilation() -> None:
@@ -259,7 +381,7 @@ def _main_locked():
         "Flushing session %s: %d chars (hash %s)", session_id, len(context), content_hash
     )
 
-    response, result = run_flush(context)
+    saved, result = flush_digest(context, session_id)
 
     # FLUSH_OK / FLUSH_ERROR go to the log file only: writing them into the
     # daily log changes its hash and re-triggers compilation after every
@@ -269,11 +391,8 @@ def _main_locked():
         logging.info("Keeping context for retry: %s", context_file)
         maybe_trigger_compilation()
         return
-    if response.strip() == "FLUSH_OK":
-        logging.info("Result: FLUSH_OK engine=%s", result.get("engine", "unknown"))
-    else:
-        logging.info("Result: saved to daily log (%d chars) engine=%s", len(response), result.get("engine", "unknown"))
-        append_to_daily_log(response, "Session", session_id, content_hash)
+    logging.info("Result: %s engine=%s", "saved to chat digest" if saved else "FLUSH_OK",
+                 result.get("engine", "unknown"))
 
     recent_hashes.append(content_hash)
     save_flush_state(

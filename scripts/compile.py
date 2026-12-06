@@ -359,6 +359,11 @@ PASS are history, not pending tasks. A decision does not prove implementation, t
 For backfilled older sources, newer PRIMARY evidence in existing articles remains current.
 Event dates come only from source evidence. Do not infer dates from build timestamps.
 Extract durable numeric details and conditions exactly. Ignore disposable steps and rejected suggestions.
+Daily logs may hold per-chat digests: "## Чат:" sections with timestamped lines
+"- HH:MM Дима: ..." / "- HH:MM Агент: ..." / "- HH:MM Другой агент: ...". Only "Дима" lines are
+the user's words. An agent line is a proposal or finding, a decision only if a later Дима line
+accepts it. "Другой агент" lines are never the user's decisions. A later Дима line overrides
+earlier lines on the same subject ("поправка" lines especially): never keep the corrected claim.
 Only "Decided by User" items (or a user's explicit choice visible in the source) are decisions.
 "Proposed by Agent" items are proposals: never write them as active decisions. Legacy "Decisions Made"
 sections may contain agent suggestions; treat an item as a decision only if the user clearly decided it.

@@ -11,11 +11,44 @@ entries stay consistent.
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 from path_safety import atomic_write_text
 
+_T3_RELAY = re.compile(r"^\[T3 Code: the agent in T3 thread [^\]]*\]\s*")
+_SERVICE_BLOCK = re.compile(
+    r"<(system-reminder|local-command-stdout|local-command-caveat|command-name|"
+    r"command-message|command-args|task-notification)>.*?</\1>", re.S)
+
+
+def _local_time(ts: object) -> str:
+    if not isinstance(ts, str) or not ts:
+        return ""
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+    except ValueError:
+        return ""
+
+
+def format_turn(label: str, text: str, ts: object = None) -> str | None:
+    """One transcript turn as `**Label [HH:MM]:** text`.
+
+    Service inserts (hook context, system reminders) are dropped, and a message
+    another agent relayed through T3 is labelled as an agent, never as the user.
+    """
+    text = _SERVICE_BLOCK.sub("", text).strip()
+    if label == "User" and _T3_RELAY.match(text):
+        label, text = "Other agent", _T3_RELAY.sub("", text, count=1).strip()
+    if not text:
+        return None
+    hhmm = _local_time(ts)
+    return f"**{label}{f' [{hhmm}]' if hhmm else ''}:** {text}\n"
+
 
 def _turn_from_entry(entry: dict) -> str | None:
+    if entry.get("type") == "custom-title" and isinstance(entry.get("customTitle"), str):
+        return f"**Chat title:** {entry['customTitle'].strip()}\n"
     msg = entry.get("message")
     if isinstance(msg, dict):
         role = msg.get("role", "")
@@ -41,8 +74,7 @@ def _turn_from_entry(entry: dict) -> str | None:
         content = "\n".join(parts)
 
     if isinstance(content, str) and content.strip():
-        label = "User" if role == "user" else "Assistant"
-        return f"**{label}:** {content.strip()}\n"
+        return format_turn("User" if role == "user" else "Assistant", content, entry.get("timestamp"))
     return None
 
 

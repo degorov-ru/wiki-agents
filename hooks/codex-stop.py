@@ -22,6 +22,7 @@ TOOL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = TOOL_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 from pending import project_lock, claim_flush, valid_session_id
+from transcript import format_turn
 from path_safety import atomic_write_text, contained_file, managed_dir, validate_layout, memory_project
 
 if (TOOL_ROOT / ".disabled-by-codex").exists() or os.environ.get("CMC_DISABLED") == "1":
@@ -247,7 +248,9 @@ def extract_codex_context_since(session_path: Path, offset: int = 0) -> tuple[st
         if key == previous:
             continue
         previous = key
-        turns.append(f"**{label}:** {text}\n")
+        turn = format_turn(label, text, entry.get("timestamp"))
+        if turn:
+            turns.append(turn)
 
     # The cursor already limits this to unread records; truncating here would
     # advance past text that was never flushed (same contract as transcript.py).
