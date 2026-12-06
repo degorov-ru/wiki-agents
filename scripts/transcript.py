@@ -1,4 +1,4 @@
-"""Shared incremental reader for Claude Code JSONL transcripts.
+"""Shared incremental reader for Claude Code and Antigravity JSONL transcripts.
 
 Claude transcripts are append-only, so a monotonic BYTE OFFSET is a reliable
 "already captured up to here" cursor — no dependency on per-line uuids (some lines
@@ -23,6 +23,10 @@ def _turn_from_entry(entry: dict) -> str | None:
     else:
         role = entry.get("role", "")
         content = entry.get("content", "")
+        if entry.get("type") == "USER_INPUT" and entry.get("source") == "USER_EXPLICIT":
+            role = "user"
+        elif entry.get("type") == "PLANNER_RESPONSE" and entry.get("source") == "MODEL":
+            role = "assistant"
 
     if role not in ("user", "assistant"):
         return None
@@ -78,7 +82,7 @@ def read_new_turns(transcript_path: Path, since_offset: int) -> tuple[str, int, 
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        turn = _turn_from_entry(entry)
+        turn = _turn_from_entry(entry) if isinstance(entry, dict) else None
         if turn:
             turns.append(turn)
 

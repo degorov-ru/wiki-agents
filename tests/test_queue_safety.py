@@ -15,6 +15,21 @@ import purge
 
 
 class QueueSafetyTests(unittest.TestCase):
+    def test_antigravity_capture_skips_system_and_does_not_repeat_turns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transcript = root / "transcript_full.jsonl"
+            entries = [
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "question"},
+                {"type": "SYSTEM_MESSAGE", "source": "SYSTEM_SDK", "content": "private context"},
+                {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "answer"},
+            ]
+            transcript.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            self.assertEqual(pending.capture_to_buffer(root, "antigravity-example", transcript), 2)
+            self.assertEqual(pending.capture_to_buffer(root, "antigravity-example", transcript), 0)
+            captured = root / ".cmc/pending/antigravity-example.md"
+            self.assertEqual(captured.read_text().strip(), "**User:** question\n\n**Assistant:** answer")
+
     def test_luna_cli_permissions_match_runtime(self):
         with patch.object(luna_client.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="test")) as run:
             luna_client.run_luna("prompt", Path.cwd())
