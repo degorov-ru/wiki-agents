@@ -130,8 +130,9 @@ TAIL_LINES = 10
 
 def _chat_id(flush_id: str) -> tuple[str, str]:
     """(chat id, agent) from the flush id: 'codex-<id>' for Codex, bare id for Claude."""
-    if flush_id.startswith("codex-"):
-        return flush_id[len("codex-"):], "codex"
+    for agent in ("codex", "hermes"):
+        if flush_id.startswith(agent + "-"):
+            return flush_id[len(agent) + 1:], agent
     return flush_id, "claude"
 
 
@@ -213,11 +214,13 @@ What to drop: greetings, "ок", "продолжай", progress chatter, command
 repetitions of what the recent digest already says.
 
 Do not repeat lines that are already in the recent digest below.
-If the chunk adds nothing worth keeping, answer exactly: FLUSH_OK
+If the chunk has at least one Dima ("User") message, never answer FLUSH_OK: write his line.
+Only a chunk with no Dima message and nothing worth keeping may be answered exactly: FLUSH_OK
 """
 
 
-def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: str = "") -> tuple[str, dict]:
+def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: str = "",
+              skip: str | None = None) -> tuple[str, dict]:
     """Ask the memory model for a timestamped digest of the new chat turns."""
     context, redacted = redact_sensitive(context)
     asks = []
@@ -235,7 +238,7 @@ def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: 
 
     from model_client import run_text_prompt
 
-    result = run_text_prompt(prompt, PROJECT_DIR, max_turns=2, prefer=_engine_for(_AGENT))
+    result = run_text_prompt(prompt, PROJECT_DIR, max_turns=2, prefer=_engine_for(_AGENT), skip=skip)
     if not result.get("ok"):
         return "", result
     if redacted:
@@ -244,7 +247,7 @@ def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: 
 
 
 # The chat's own provider digests it: Claude chats -> Haiku, Codex chats -> Luna (GPT).
-AGENT_ENGINES = {"claude": "haiku", "codex": "luna"}
+AGENT_ENGINES = {"claude": "haiku", "codex": "luna", "hermes": "luna"}
 _AGENT = "claude"
 
 
@@ -278,7 +281,7 @@ def write_digest(chat_id: str, agent: str, daily_date: str, title: str, about: s
             if j < 0:
                 return text.rstrip("\n") + "\n" + body + end + "\n"
             return text[:j] + body + text[j:]
-        resume = "codex resume" if agent == "codex" else "claude --resume"
+        resume = {"codex": "codex resume", "hermes": "hermes сессия"}.get(agent, "claude --resume")
         head = f"## Чат: {title or about[:80] or chat_id}\n\n"
         meta = [f"- Исходный чат: {agent}, `{resume} {chat_id}`"]
         if prev_date:
@@ -312,6 +315,15 @@ def flush_digest(context: str, flush_id: str) -> tuple[bool, dict]:
     if not result.get("ok") or response.strip() == "FLUSH_OK":
         return False, result
     about, earlier, lines = _parse_digest(response)
+    if not lines and "**User" in context:
+        # Off-format answer (the model replied to the chat instead of digesting it):
+        # retry once with the next engine, otherwise keep the input for a later retry.
+        response, result = run_flush(
+            context, recent=recent, ask_about=current is None and prev is None,
+            earlier=prev[1] if prev else "", skip=result.get("engine"))
+        about, earlier, lines = _parse_digest(response) if result.get("ok") else ("", "", [])
+        if not lines:
+            return False, {**result, "ok": False, "error": "digest not in the expected format"}
     if not lines and current is not None:
         return False, result
     return write_digest(chat_id, agent, daily_date, title, about, earlier,

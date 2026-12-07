@@ -67,7 +67,7 @@ def _run(engine: str, prompt: str, cwd: Path, max_turns: int, tools: tuple[str, 
     return run_haiku(prompt, cwd, writable=False, max_turns=max_turns, json_schema=json_schema)
 
 
-def engine_chain(prefer: str | None = None, prefer_fallback: bool = False) -> list[str]:
+def engine_chain(prefer: str | None = None, prefer_fallback: bool = False, skip: str | None = None) -> list[str]:
     """Engines to try in order: preferred, configured primary and fallback, then the rest.
 
     Any engine whose subscription lapsed simply fails and the next one is tried, so
@@ -78,16 +78,16 @@ def engine_chain(prefer: str | None = None, prefer_fallback: bool = False) -> li
         primary, fallback = fallback, primary
     chain: list[str] = []
     for engine in (prefer, primary, fallback, *ENGINES):
-        if engine in ENGINES and engine not in chain:
+        if engine in ENGINES and engine not in chain and engine != skip:
             chain.append(engine)
     return chain
 
 
-def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[str, ...] = (), json_schema: dict | None = None, prefer_fallback: bool = False, prefer: str | None = None) -> dict:
+def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[str, ...] = (), json_schema: dict | None = None, prefer_fallback: bool = False, prefer: str | None = None, skip: str | None = None) -> dict:
     from alerts import notify
 
     prompt, redacted = redact_sensitive(prompt)
-    chain = engine_chain(prefer, prefer_fallback)
+    chain = engine_chain(prefer, prefer_fallback, skip)
     errors: list[str] = []
     result: dict = {}
     for engine in chain:

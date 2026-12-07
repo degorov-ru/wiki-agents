@@ -30,39 +30,29 @@ daily/
 ├── ...
 ```
 
-Each file follows this format:
+Each file has one section per chat; hooks append timestamped lines to it:
 
 ```markdown
 # Daily Log: YYYY-MM-DD
 
-## Sessions
+<!-- chat:<session-id> -->
+## Чат: <chat title>
 
-### Session (HH:MM) - Brief Title
+- Исходный чат: claude, `claude --resume <session-id>`
+- О чём: what the user came with and what is being solved
+- Ранее: (only when the chat continues from an earlier day) decisions so far
 
-**Context:** What the user was working on.
-
-**Key Exchanges:**
-- User asked about X, assistant explained Y
-- Decided to use Z approach because...
-- Discovered that W doesn't work when...
-
-**Decided by User:**
-- User chose library X over Y because...
-
-**Proposed by Agent (not decided):**
-- Assistant suggested pattern Z; user has not confirmed
-
-**Corrections by User:**
-- Assistant said A; user corrected: actually B
-
-**Lessons Learned:**
-- Always do X before Y to avoid...
-- The gotcha with Z is that...
-
-**Action Items:**
-- [ ] Follow up on X
-- [ ] Refactor Y when time permits
+- 19:11 Дима: the user's words, nearly verbatim, with reasons
+- 19:12 Агент: gist of the agent reply; proposals marked as proposals
+- 19:13 Другой агент: a message another agent sent into the chat
+- 19:20 Дима: поправка: what was wrong -> correct version
+<!-- /chat:<session-id> -->
 ```
+
+Older days may still use the legacy free-form sections ("Decided by User",
+"Proposed by Agent", "Corrections by User"); the compiler reads both.
+`scripts/rebuild_daily.py <project> <date> --apply` rebuilds a day from the original
+transcripts and keeps the old log as `<date>.md.old-format`.
 
 ### Layer 2: `wiki/` - Compiled Knowledge (LLM-Owned)
 
