@@ -6,7 +6,7 @@ import json
 import os
 import math
 import subprocess
-from time import monotonic
+from time import monotonic, time
 from pathlib import Path
 
 from memory_contract import redact_sensitive
@@ -15,6 +15,39 @@ from memory_contract import redact_sensitive
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = TOOL_ROOT / "engine.json"
 ENGINES = ("haiku", "luna", "grok")
+COOLDOWN_PATH = TOOL_ROOT / ".engine-cooldown.json"
+LIMIT_COOLDOWN_S = int(os.environ.get("CMC_LIMIT_COOLDOWN_S", str(3 * 60 * 60)))
+LIMIT_MARKERS = ("usage limit", "rate limit", "quota", "too many requests")
+
+
+def _cooldowns() -> dict:
+    try:
+        data = json.loads(COOLDOWN_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cooling(engine: str) -> bool:
+    entry = _cooldowns().get(engine)
+    return isinstance(entry, dict) and float(entry.get("until", 0)) > time()
+
+
+def _remember_limit(engine: str, error: str, cwd: Path) -> None:
+    """Engine hit its usage limit: skip it until the cooldown ends, count hits."""
+    data = _cooldowns()
+    entry = data.get(engine) if isinstance(data.get(engine), dict) else {}
+    entry = {"until": time() + LIMIT_COOLDOWN_S, "hits": int(entry.get("hits", 0)) + 1,
+             "last_error": error[-200:]}
+    data[engine] = entry
+    try:
+        tmp = COOLDOWN_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(COOLDOWN_PATH)
+        from alerts import notify
+        notify(cwd, f"{engine}-limit", f"limit hit #{entry['hits']}, skipped for {LIMIT_COOLDOWN_S // 60} min: {error}")
+    except Exception:
+        pass
 
 
 def wiki_context_allowed(project: Path) -> bool:
@@ -80,7 +113,8 @@ def engine_chain(prefer: str | None = None, prefer_fallback: bool = False, skip:
     for engine in (prefer, primary, fallback, *ENGINES):
         if engine in ENGINES and engine not in chain and engine != skip:
             chain.append(engine)
-    return chain
+    ready = [engine for engine in chain if not _cooling(engine)]
+    return ready or chain
 
 
 def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[str, ...] = (), json_schema: dict | None = None, prefer_fallback: bool = False, prefer: str | None = None, skip: str | None = None) -> dict:
@@ -94,7 +128,10 @@ def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[
         result = _attempt(engine, prompt, cwd, max_turns, tools, json_schema)
         if result.get("ok"):
             break
-        errors.append(f"{engine}: {result.get('error') or 'unknown error'}")
+        error = str(result.get("error") or "unknown error")
+        errors.append(f"{engine}: {error}")
+        if any(marker in error.lower() for marker in LIMIT_MARKERS):
+            _remember_limit(engine, error, cwd)
     if errors and len(errors) < len(chain):
         result["fallback_from"] = chain[0]
         result["primary_error"] = errors[0]

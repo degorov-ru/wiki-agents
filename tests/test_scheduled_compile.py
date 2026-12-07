@@ -12,6 +12,16 @@ import maybe_compile as trigger
 import scheduled_compile as scheduler
 
 
+def _before_tonight(**delta):
+    """A moment `delta` before the last COMPILE_AFTER_HOUR boundary (i.e. a previous night)."""
+    from datetime import timedelta
+    now = datetime.now(timezone.utc).astimezone()
+    boundary = now.replace(hour=trigger.COMPILE_AFTER_HOUR, minute=0, second=0, microsecond=0)
+    if boundary > now:
+        boundary -= timedelta(days=1)
+    return (boundary - timedelta(**delta)).isoformat()
+
+
 class ScheduleTests(unittest.TestCase):
     def test_new_daily_precedes_older_archive_audit(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -195,6 +205,20 @@ class ScheduleTests(unittest.TestCase):
                 (root / 'sources/new.md').write_text('source')
                 self.assertFalse(trigger._has_pending_work())
 
+    def test_daily_is_tried_at_most_once_per_night(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / 'daily').mkdir()
+            p = root / 'daily/day.md'
+            p.write_text('original')
+            state = root / 'state.json'
+            now = datetime.now(timezone.utc).isoformat()
+            state.write_text(json.dumps({'ingested': {'day.md': {'hash': 'old', 'failed_at': now}}}))
+            with patch.object(trigger, 'PROJECT_DIR', root), patch.object(trigger, 'DAILY_DIR', root / 'daily'), patch.object(trigger, 'STATE_FILE', state):
+                self.assertFalse(trigger._has_pending_work())  # tried tonight, file changed
+                state.write_text(json.dumps({'ingested': {'day.md': {'hash': 'old', 'failed_at': '2026-01-01T12:00:00+00:00'}}}))
+                self.assertTrue(trigger._has_pending_work())  # last try was long ago
+
     def test_granted_permission_retries_without_failure_backoff(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -220,12 +244,13 @@ class ScheduleTests(unittest.TestCase):
             state = root / 'state.json'
             entry = {'hash': trigger._file_hash(source), 'stage': 'coverage',
                      'error': 'source coverage not verified: final decision missing',
-                     'failed_at': (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()}
+                     'failed_at': _before_tonight(hours=1)}
             with patch.object(trigger, 'PROJECT_DIR', root), patch.object(trigger, 'DAILY_DIR', root / 'daily'), \
                     patch.object(trigger, 'STATE_FILE', state):
                 state.write_text(json.dumps({'ingested': {'day.md': entry}}))
                 self.assertTrue(trigger._has_pending_work())
                 entry['error'] = 'coverage: adapter timeout'
+                entry['failed_at'] = datetime.now(timezone.utc).isoformat()
                 state.write_text(json.dumps({'ingested': {'day.md': entry}}))
                 self.assertFalse(trigger._has_pending_work())
 
@@ -241,7 +266,7 @@ class ScheduleTests(unittest.TestCase):
             state.write_text(json.dumps({'ingested': {'day.md': entry}}))
             with patch.object(trigger, 'PROJECT_DIR', root), patch.object(trigger, 'DAILY_DIR', root / 'daily'), patch.object(trigger, 'STATE_FILE', state):
                 self.assertFalse(trigger._has_pending_work())
-                entry['failed_at'] = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+                entry['failed_at'] = _before_tonight(hours=8)
                 state.write_text(json.dumps({'ingested': {'day.md': entry}}))
                 self.assertTrue(trigger._has_pending_work())
 

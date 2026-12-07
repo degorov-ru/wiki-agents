@@ -56,6 +56,20 @@ class ModelClientTests(unittest.TestCase):
         self.assertEqual(result["fallback_from"], "grok")
         self.assertEqual([call.args[0] for call in run.call_args_list], ["grok", "luna"])
 
+    def test_engine_on_usage_limit_is_skipped_for_three_hours(self):
+        limited = {"ok": False, "engine": "grok", "error": "Usage limit reached"}
+        passed = {"ok": True, "engine": "luna", "text": "ok"}
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(model_client, "COOLDOWN_PATH", Path(temp) / "cooldown.json"), \
+             patch.object(model_client, "load_engines", return_value=("grok", "luna")), \
+             patch.object(model_client, "_run", side_effect=[limited, passed, passed]) as run, \
+             patch("alerts.notify"):
+            model_client.run_text_prompt("prompt", Path(temp))
+            model_client.run_text_prompt("prompt", Path(temp))
+            self.assertEqual([c.args[0] for c in run.call_args_list], ["grok", "luna", "luna"])
+            self.assertEqual(model_client.LIMIT_COOLDOWN_S, 3 * 60 * 60)
+            self.assertEqual(model_client._cooldowns()["grok"]["hits"], 1)
+
     def test_mechanical_phase_can_prefer_only_the_configured_fallback(self):
         with patch.object(model_client, 'load_engines', return_value=('grok', 'luna')), \
                 patch.object(model_client, '_run', return_value={'ok': True, 'text': 'proposal'}) as run:

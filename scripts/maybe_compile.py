@@ -25,7 +25,7 @@ import logging
 import os
 import subprocess as sp
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 from time import time
@@ -69,6 +69,23 @@ def _has_pending_work() -> bool:
         except (json.JSONDecodeError, OSError):
             ingested = {}
 
+    # One attempt per daily per night: anything compiled or tried since the
+    # last COMPILE_AFTER_HOUR boundary waits for the next night, even if the
+    # file keeps growing during the day (each flush appends to it).
+    now = datetime.now(timezone.utc).astimezone()
+    boundary = now.replace(hour=COMPILE_AFTER_HOUR, minute=0, second=0, microsecond=0)
+    if boundary > now:
+        boundary -= timedelta(days=1)
+
+    def _tried_tonight(entry: dict) -> bool:
+        for key in ("compiled_at", "failed_at"):
+            try:
+                if datetime.fromisoformat(entry.get(key) or "") >= boundary:
+                    return True
+            except (ValueError, TypeError):
+                pass
+        return False
+
     folder = managed_dir(PROJECT_DIR, "daily")
     inputs = [p for p in sorted(folder.glob("*.md")) if p.is_file() and not p.is_symlink()]
     for log_path in inputs:
@@ -76,6 +93,8 @@ def _has_pending_work() -> bool:
         if name not in ingested:
             return True
         entry = ingested[name]
+        if _tried_tonight(entry) and entry.get("stage") != "permission":
+            continue
         changed = entry.get("hash") != _file_hash(log_path)
         if changed:
             return True

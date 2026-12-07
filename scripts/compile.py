@@ -70,6 +70,8 @@ ROOT_DIR = PROJECT_DIR
 # driver). Tune via chunk_chars in project config or CMC_CHUNK_CHARS; 0 disables splitting.
 
 MAX_TURNS = int(os.environ.get("CMC_MAX_TURNS", "30"))
+# Audit -> repair -> re-audit rounds per chunk before the chunk is left pending.
+REPAIR_ROUNDS = int(os.environ.get("CMC_REPAIR_ROUNDS", "2"))
 
 SYSTEM_PROMPT = "You are a knowledge compiler. Read only. Return JSON only."
 SELECTION_SCHEMA = {
@@ -624,7 +626,8 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
                     pass
             if (isinstance(saved, dict) and saved.get("verified") is True
                     and all(saved.get(key) == value for key, value in draft_key.items())):
-                proposal = parse_proposal(json.dumps(saved["proposal"]))
+                proposal = ({"result": "noop", "changes": []} if not saved["proposal"].get("changes")
+                            else parse_proposal(json.dumps(saved["proposal"])))
                 audit = saved["audit"]
             else:
                 bases = _select_articles(safe_chunk, existing, call)
@@ -633,7 +636,9 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
                 proposal = _request_article_edits(prompt, "edit", bases, existing, call, source_rel)
                 atomic_write_text(draft_path, json.dumps({**draft_key, "proposal": proposal}, ensure_ascii=False))
                 audit = _audit_proposal(proposal, bases, source_rel, safe_chunk, chronology, call)
-                if audit["errors"]:
+                for _repair_round in range(REPAIR_ROUNDS):
+                    if not audit["errors"]:
+                        break
                     repair_bases = {**bases, **{c["path"]: c["content"] for c in proposal["changes"]}}
                     repair = _request_article_edits(
                         _build_prompt(source_rel, safe_chunk, part_note, chronology, schema,
@@ -685,6 +690,13 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
     print(f"  Content audit passed; {changed} files published atomically; {len(warnings)} completeness warnings.")
     for checkpoint_path in draft_paths:
         checkpoint_path.unlink(missing_ok=True)
+    # Drafts of earlier versions of the same source are obsolete now.
+    for stale in (PROJECT_DIR / ".cmc").glob("compile-draft-*.json"):
+        try:
+            if json.loads(stale.read_text()).get("source") == source_rel:
+                stale.unlink(missing_ok=True)
+        except (OSError, ValueError, AttributeError):
+            pass
 
     # Update state
     state.setdefault("ingested", {})[rel_path] = {

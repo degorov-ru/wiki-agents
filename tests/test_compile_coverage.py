@@ -320,7 +320,7 @@ if won:
                 return self._reply({'edits': [], 'creates': [{'path': 'wiki/concepts/a.md', 'content': self._legacy_content('Invented claim')}]}
                     if counts['edit'] == 1 else {'edits': [], 'creates': []})
             state = {}; self._run(root, provider, state)
-            self.assertEqual({'edit': 2, 'audit': 2}, counts)
+            self.assertEqual({'edit': 3, 'audit': 3}, counts)
             self.assertFalse((root/'wiki/concepts/a.md').exists())
             self.assertNotIn('compiled_at', state['ingested']['day.md'])
             self.assertTrue(list((root/'.cmc').glob('compile-draft-*.json')))

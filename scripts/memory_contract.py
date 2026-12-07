@@ -94,7 +94,9 @@ def validate_article(content: str) -> None:
         if not fields.get(name) or not any(fields[name]):
             raise ValueError(f"article missing {name}")
     if fields["kind"][0] not in ALLOWED_KINDS or fields["status"][0] not in ALLOWED_STATUS:
-        raise ValueError("article kind or status is invalid")
+        raise ValueError(f"article kind or status is invalid: kind={fields['kind'][0]!r}, "
+                         f"status={fields['status'][0]!r}; allowed kind: {sorted(ALLOWED_KINDS)}, "
+                         f"allowed status: {sorted(ALLOWED_STATUS)}")
     if not all(source.startswith(("daily/", "sources/")) for source in fields["sources"]):
         raise ValueError("every article source must name daily/ or sources/")
     if "legacy_sources" in fields and ("legacy_sources" not in list_fields or not all(fields["legacy_sources"])):
