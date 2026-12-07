@@ -345,9 +345,150 @@ def build_context(project_dir: Path) -> str:
     return _truncate(context, max_total)
 
 
+COMPACT_DIGEST_MAX_CHARS = 6_000
+COMPACT_DIMA_MESSAGES = 15
+COMPACT_DIMA_MSG_CHARS = 1_200
+COMPACT_AGENT_REPLIES = 3
+COMPACT_AGENT_MSG_CHARS = 1_500
+COMPACT_TRANSCRIPT_MAX_CHARS = 12_000
+
+
+def _own_chat_digest(project_dir: Path, session_id: str) -> str:
+    """This chat's own section from the newest daily log that has it."""
+    import re
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", session_id or ""):
+        return ""
+    daily_dir = project_dir / "daily"
+    if _safe_dir(daily_dir, daily_dir.parent) is None:
+        return ""
+    start, end = f"<!-- chat:{session_id} -->", f"<!-- /chat:{session_id} -->"
+    for path in sorted(daily_dir.glob("*.md"), reverse=True)[:7]:
+        if _safe_file(path, daily_dir) is None:
+            continue
+        text = path.read_text(encoding="utf-8")
+        i = text.find(start)
+        if i < 0:
+            continue
+        j = text.find(end, i)
+        body = text[i + len(start): j if j > 0 else None].strip()
+        if len(body) > COMPACT_DIGEST_MAX_CHARS:  # keep the newest lines
+            body = "…\n" + body[-COMPACT_DIGEST_MAX_CHARS:]
+        return f"(из `daily/{path.name}`)\n\n{body}"
+    return ""
+
+
+def _message_text(entry: dict) -> str:
+    msg = entry.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    blocks = [b for b in content if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return ""
+    return "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+
+
+def _recent_turns(transcript_path: str) -> str:
+    """Dima's latest messages verbatim and the agent's latest replies.
+
+    Read straight from the transcript: the digest in daily/ can lag behind by
+    minutes, the user's own words never do.
+    """
+    path = Path(transcript_path or "")
+    if not transcript_path or path.is_symlink() or not path.is_file():
+        return ""
+    dima: list[str] = []
+    agent: list[str] = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if not isinstance(entry, dict) or entry.get("isMeta") or entry.get("isCompactSummary"):
+                    continue
+                kind = entry.get("type")
+                if kind not in ("user", "assistant"):
+                    continue
+                text = _message_text(entry)
+                if not text or (kind == "user" and text.startswith("<")):
+                    continue
+                stamp = str(entry.get("timestamp") or "")
+                try:
+                    when = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone().strftime("%d.%m %H:%M")
+                except ValueError:
+                    when = ""
+                if kind == "user":
+                    dima.append(f"- {when} Дима: {text[:COMPACT_DIMA_MSG_CHARS]}")
+                else:
+                    agent.append(f"- {when} Агент: {text[:COMPACT_AGENT_MSG_CHARS]}")
+    except OSError:
+        return ""
+    parts = []
+    if dima:
+        parts.append("Последние сообщения Димы дословно:\n" + "\n".join(dima[-COMPACT_DIMA_MESSAGES:]))
+    if agent:
+        parts.append("Последние ответы агента:\n" + "\n".join(agent[-COMPACT_AGENT_REPLIES:]))
+    text = "\n\n".join(parts)
+    if len(text) > COMPACT_TRANSCRIPT_MAX_CHARS:
+        text = "…\n" + text[-COMPACT_TRANSCRIPT_MAX_CHARS:]
+    return text
+
+
+def build_compact_context(project_dir: Path, hook_input: dict) -> str:
+    """Extra context after auto-compaction: this chat's own memory.
+
+    The compaction summary is lossy. Without this block the agent sees only the
+    day's table of contents and does not know which chat in it is its own.
+    """
+    project_dir = memory_project(project_dir)
+    if _safe_dir(project_dir / "wiki", project_dir) is None:
+        return ""
+    if (project_dir / ".cmc" / "purge-paused").exists():
+        return ""
+    digest = _own_chat_digest(project_dir, str(hook_input.get("session_id") or ""))
+    turns = _recent_turns(str(hook_input.get("transcript_path") or ""))
+    if not digest and not turns:
+        return ""
+    out = [
+        "## Этот чат после сжатия контекста\n\n"
+        "Контекст только что сжат: выше лишь краткая сводка, детали потеряны. "
+        "Ниже память именно этого чата. Перед ответом сверься с ней. "
+        "Если ответ опирается на конкретный документ, файл или переписку, открой именно его, "
+        "а не пересказывай по сводке. Остальное заново не перечитывай."
+    ]
+    if digest:
+        out.append(f"### Пересказ этого чата в daily\n\n{digest}")
+    if turns:
+        out.append(f"### Из переписки этого чата\n\n{turns}")
+    return "\n\n".join(out)
+
+
+def _read_hook_input() -> dict:
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+        data = json.loads(sys.stdin.read() or "{}")
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, ValueError, OSError):
+        return {}
+
+
 def main() -> None:
+    hook_input = _read_hook_input()
     project_dir = _discover_project_dir()
     context = build_context(project_dir)
+    if hook_input.get("source") == "compact":
+        try:
+            extra = build_compact_context(project_dir, hook_input)
+        except Exception:
+            extra = ""
+        if extra:
+            context = f"{extra}\n\n---\n\n{context}"
 
     output = {
         "hookSpecificOutput": {

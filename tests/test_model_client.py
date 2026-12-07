@@ -12,6 +12,12 @@ model_client = importlib.import_module("model_client")
 
 
 class ModelClientTests(unittest.TestCase):
+    def setUp(self):
+        # Never read the real ~/.agents/models.json: tests choose engines themselves.
+        registry = patch.object(model_client, "MODELS_REGISTRY", Path("/nonexistent/models.json"))
+        registry.start()
+        self.addCleanup(registry.stop)
+
     def test_complete_wiki_context_requires_registered_project(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / 'engine.json'
@@ -48,6 +54,7 @@ class ModelClientTests(unittest.TestCase):
         failed = {"ok": False, "engine": "grok", "error": "unavailable"}
         passed = {"ok": True, "engine": "luna", "text": "ok"}
         with patch.object(model_client, "load_engines", return_value=("grok", "luna")), \
+             patch.object(model_client, "_disabled", return_value=False), \
              patch.object(model_client, "_run", side_effect=[failed, passed]) as run, \
              patch("alerts.notify"):
             result = model_client.run_text_prompt("prompt", Path.cwd())
@@ -75,6 +82,17 @@ class ModelClientTests(unittest.TestCase):
                 patch.object(model_client, '_run', return_value={'ok': True, 'text': 'proposal'}) as run:
             self.assertTrue(model_client.run_text_prompt('merge', Path.cwd(), prefer_fallback=True)['ok'])
         self.assertEqual('luna', run.call_args.args[0])
+
+    def test_switched_off_engine_is_never_called(self):
+        passed = {"ok": True, "engine": "luna", "text": "ok"}
+        with patch.object(model_client, "load_engines", return_value=("grok", "luna")), \
+             patch.object(model_client, "_disabled", side_effect=lambda e: e == "grok"), \
+             patch.object(model_client, "_run", side_effect=[passed]) as run, \
+             patch("alerts.notify"):
+            result = model_client.run_text_prompt("prompt", Path.cwd())
+
+        self.assertTrue(result["ok"])
+        self.assertNotIn("grok", [call.args[0] for call in run.call_args_list])
 
 
 if __name__ == "__main__":

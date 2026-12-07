@@ -20,6 +20,20 @@ LIMIT_COOLDOWN_S = int(os.environ.get("CMC_LIMIT_COOLDOWN_S", str(3 * 60 * 60)))
 LIMIT_MARKERS = ("usage limit", "rate limit", "quota", "too many requests")
 
 
+MODELS_REGISTRY = Path(os.environ.get("CMC_MODELS_REGISTRY", str(Path.home() / ".agents" / "models.json")))
+ENGINE_PROVIDER = {"haiku": "claude", "luna": "codex", "grok": "grok"}
+
+
+def _disabled(engine: str) -> bool:
+    """Switched off in the shared model registry (`models off <name>`)."""
+    try:
+        data = json.loads(MODELS_REGISTRY.read_text(encoding="utf-8"))
+        entry = data.get(ENGINE_PROVIDER.get(engine, engine))
+        return isinstance(entry, dict) and entry.get("enabled") is False
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _cooldowns() -> dict:
     try:
         data = json.loads(COOLDOWN_PATH.read_text(encoding="utf-8"))
@@ -111,7 +125,7 @@ def engine_chain(prefer: str | None = None, prefer_fallback: bool = False, skip:
         primary, fallback = fallback, primary
     chain: list[str] = []
     for engine in (prefer, primary, fallback, *ENGINES):
-        if engine in ENGINES and engine not in chain and engine != skip:
+        if engine in ENGINES and engine not in chain and engine != skip and not _disabled(engine):
             chain.append(engine)
     ready = [engine for engine in chain if not _cooling(engine)]
     return ready or chain
@@ -122,8 +136,8 @@ def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[
 
     prompt, redacted = redact_sensitive(prompt)
     chain = engine_chain(prefer, prefer_fallback, skip)
-    errors: list[str] = []
-    result: dict = {}
+    errors: list[str] = [] if chain else [f"all memory engines are switched off in {MODELS_REGISTRY}"]
+    result: dict = {} if chain else {"ok": False, "error": errors[0]}
     for engine in chain:
         result = _attempt(engine, prompt, cwd, max_turns, tools, json_schema)
         if result.get("ok"):
