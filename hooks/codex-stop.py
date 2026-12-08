@@ -29,21 +29,6 @@ if (TOOL_ROOT / ".disabled-by-codex").exists() or os.environ.get("CMC_DISABLED")
     sys.exit(0)
 
 
-def _discover_project_dir() -> Path:
-    for env_var in ("CODEX_PROJECT_DIR", "CMC_PROJECT_DIR", "PWD"):
-        val = os.environ.get(env_var)
-        if val:
-            return Path(val).expanduser().resolve()
-    return Path.cwd().resolve()
-
-
-PROJECT_DIR = memory_project(_discover_project_dir())
-WIKI_DIR = PROJECT_DIR / "wiki"
-STATE_DIR = PROJECT_DIR / ".cmc"
-CODEX_STATE_FILE = STATE_DIR / "codex-last-flush.json"
-HOOK_INPUT: dict = {}
-
-
 def _read_hook_input() -> dict:
     try:
         raw = sys.stdin.read()
@@ -58,7 +43,26 @@ def _read_hook_input() -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-HOOK_INPUT = _read_hook_input()
+HOOK_INPUT: dict = _read_hook_input()
+
+
+def _discover_project_dir() -> Path:
+    # Global hook (~/.codex/hooks.json): the session's cwd from the hook input wins;
+    # PWD of the Codex app may point anywhere.
+    cwd = HOOK_INPUT.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        return Path(cwd).expanduser().resolve()
+    for env_var in ("CODEX_PROJECT_DIR", "CMC_PROJECT_DIR", "PWD"):
+        val = os.environ.get(env_var)
+        if val:
+            return Path(val).expanduser().resolve()
+    return Path.cwd().resolve()
+
+
+PROJECT_DIR = memory_project(_discover_project_dir())
+WIKI_DIR = PROJECT_DIR / "wiki"
+STATE_DIR = PROJECT_DIR / ".cmc"
+CODEX_STATE_FILE = STATE_DIR / "codex-last-flush.json"
 
 
 def _load_project_config() -> dict:

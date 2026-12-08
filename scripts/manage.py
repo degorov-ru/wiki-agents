@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from init_project import init, _codex_stop_command
+from init_project import init
 from path_safety import validate_layout
 from memory_contract import apply_proposal, article_metadata, validate_article_semantics
 
@@ -151,21 +152,22 @@ def doctor(project: Path) -> dict:
     checks.append({"name": "schema", "ok": compatible, "fix": None if compatible else "run manage.py upgrade"})
     hook_ok = False
     try:
-        hook_data = _json(project / ".codex" / "hooks.json")
+        codex_hooks = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser() / "hooks.json"
+        hook_data = _json(codex_hooks)
         hook_ok = any(
-            hook.get("command") == _codex_stop_command()
+            "hooks/codex-stop.py" in str(hook.get("command", ""))
             for entry in hook_data.get("hooks", {}).get("Stop", []) if isinstance(entry, dict)
             for hook in entry.get("hooks", []) if isinstance(hook, dict)
         )
-    except (AttributeError, ValueError):
+    except (AttributeError, ValueError, OSError):
         pass
     checks.append({"name": "codex_hook", "ok": hook_ok,
-                   "fix": None if hook_ok else "run manage.py upgrade to restore the project Stop hook"})
+                   "fix": None if hook_ok else "run install.py to add the global Codex Stop hook"})
     purge_ok = not (project / ".cmc" / "purge-paused").exists()
     checks.append({"name": "purge", "ok": purge_ok,
                    "fix": None if purge_ok else "review purge results, then remove .cmc/purge-paused explicitly"})
     checks.append({"name": "codex_hook_trust", "ok": False, "manual": True,
-                   "fix": "in Codex Desktop open Settings > Hooks, review the project folder, and click Trust"})
+                   "fix": "in Codex Desktop open Settings > Hooks and trust the global wiki-agents hooks"})
     private, detail = _git_privacy(project)
     checks.append({"name": "git_privacy", "ok": private, "detail": detail,
                    "fix": None if private else "untrack memory files and keep generated memory ignored"})

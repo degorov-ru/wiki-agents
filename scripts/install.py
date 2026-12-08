@@ -20,6 +20,12 @@ HOOKS = {
     "PreCompact": ("pre-compact.py", 10),
     "SessionEnd": ("session-end.py", 10),
 }
+# One global Codex hook pair instead of a Stop hook per project: Codex asks to
+# trust every hook file, and untrusted project hooks silently drop the chats.
+CODEX_HOOKS = {
+    "SessionStart": ("session-start.py", 15),
+    "Stop": ("codex-stop.py", 30),
+}
 ENGINES = ("haiku", "luna", "grok")
 ENGINE_COMMANDS = {"haiku": "claude", "luna": "codex", "grok": "grok"}
 ENGINE_FIXES = {
@@ -34,8 +40,16 @@ def _command(script: str) -> str:
 
 
 def install_claude_hooks(settings_path: Path) -> None:
+    _merge_hooks(settings_path, HOOKS, matcher=True)
+
+
+def install_codex_hooks(hooks_path: Path) -> None:
+    _merge_hooks(hooks_path, CODEX_HOOKS, matcher=False)
+
+
+def _merge_hooks(settings_path: Path, wanted: dict, *, matcher: bool) -> None:
     if settings_path.is_symlink():
-        raise RuntimeError(f"Refusing symlinked Claude settings: {settings_path}")
+        raise RuntimeError(f"Refusing symlinked hooks file: {settings_path}")
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -47,7 +61,7 @@ def install_claude_hooks(settings_path: Path) -> None:
         ) from exc
 
     hooks = data.setdefault("hooks", {})
-    for event, (script, timeout) in HOOKS.items():
+    for event, (script, timeout) in wanted.items():
         entries = hooks.setdefault(event, [])
         command = _command(script)
         kept = []
@@ -64,7 +78,8 @@ def install_claude_hooks(settings_path: Path) -> None:
                 updated["hooks"] = remaining
                 kept.append(updated)
         entries[:] = kept
-        entries.append({"matcher": "", "hooks": [{"type": "command", "command": command, "timeout": timeout}]})
+        entry = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+        entries.append({"matcher": "", **entry} if matcher else entry)
 
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -127,6 +142,7 @@ def main() -> int:
     parser.add_argument("--project", action="append", default=[], help="project to initialize; repeatable")
     parser.add_argument("--root", action="append", default=[], help="root whose child projects may auto-initialize; repeatable")
     parser.add_argument("--no-claude", action="store_true", help="do not modify ~/.claude/settings.json")
+    parser.add_argument("--no-codex", action="store_true", help="do not modify ~/.codex/hooks.json")
     parser.add_argument("--caller", choices=("claude", "codex", "other"), help="agent running the installer")
     parser.add_argument("--engine", choices=ENGINES, help="primary memory engine")
     parser.add_argument("--fallback", choices=(*ENGINES, "none"), help="fallback memory engine")
@@ -150,12 +166,15 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps({"status": "DRY_RUN", "tool_root": str(TOOL_ROOT),
                           "engine": primary, "fallback": fallback,
-                          "claude_hooks": not args.no_claude, "auto_init_roots": roots,
+                          "claude_hooks": not args.no_claude, "codex_hooks": not args.no_codex,
+                          "auto_init_roots": roots,
                           "projects": [str(Path(p).expanduser().resolve()) for p in projects]}, indent=2))
         return 0
 
     if not args.no_claude:
         install_claude_hooks(Path.home() / ".claude" / "settings.json")
+    if not args.no_codex:
+        install_codex_hooks(Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser() / "hooks.json")
 
     (TOOL_ROOT / "auto-init-roots.json").write_text(json.dumps(roots, indent=2) + "\n", encoding="utf-8")
     engine_path = TOOL_ROOT / "engine.json"

@@ -41,7 +41,7 @@ Conversation -> Claude SessionEnd/PreCompact or Codex Stop hooks -> flush.py ext
         -> SessionStart hook injects index into next session -> cycle repeats
 ```
 
-- **Hooks** capture conversations automatically (Claude session end/pre-compaction and Codex Stop)
+- **Hooks** capture conversations automatically (Claude session end/pre-compaction and Codex Stop); Codex uses global hooks in `~/.codex/hooks.json` (SessionStart + Stop), one trust for all projects
 - **flush.py** keeps one section per chat in the day's log and appends a timestamped digest of the new turns: `- HH:MM Дима: ...` (the user's words, nearly verbatim, with reasons), `- HH:MM Агент: ...` (gist), `- HH:MM Другой агент: ...` (messages other agents sent into the chat). The model sees only the new turns plus the last 10 digest lines, so nothing is repeated and a short "да" is attributed correctly. A chat continued on another day starts with an "Ранее" recap and links to the source chat and the previous day's log. Service inserts are dropped; long agent replies are clipped to their start and end. Retains failed inputs for retry and after 04:00 triggers compilation automatically
 - Why it works this way and how we got there: [docs/DAILY-DIGEST.md](docs/DAILY-DIGEST.md)
 - **Engines:** a Claude chat is digested by Haiku, a Codex chat by Luna (GPT); if that engine fails (e.g. lapsed subscription), the configured primary/fallback and then every other engine are tried in turn

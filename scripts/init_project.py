@@ -16,7 +16,7 @@ Creates (idempotently):
     <project>/sources/
     <project>/.cmc/        (state, logs — gitignored)
     <project>/AGENTS.md    (single source of agent rules — only if absent)
-    <project>/.codex/hooks.json  (Codex Stop hook — merged if present)
+    <project>/.codex/hooks.json  (old per-project Codex Stop hook — removed; global hook instead)
     <project>/.cmc-config.json  (token-budget knobs — only if absent)
     <project>/.gitignore   (adds .cmc/ entry if missing)
 
@@ -26,7 +26,6 @@ If ai-memory/ already exists, prefers to defer to migrate_ai_memory.py.
 from __future__ import annotations
 
 import json
-import shlex
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -170,10 +169,10 @@ Claude Code hooks in `~/.claude/settings.json` capture sessions:
   compiled into `wiki/` on the next flush or session start. If the computer was
   off at 04:00, the next session start is the fallback trigger.
 
-Codex uses a project-local `.codex/hooks.json` Stop hook. The hook calls
-`claude-memory-compiler/hooks/codex-stop.py`, which finds the latest Codex
-session JSONL for this project, extracts recent user/assistant messages, and
-reuses the same `flush.py` path as Claude Code.
+Codex uses global hooks in `~/.codex/hooks.json`: SessionStart (`session-start.py`,
+same context as Claude Code) and Stop (`codex-stop.py`, finds this chat's Codex
+session JSONL by its cwd, extracts new user/assistant messages and reuses the same
+`flush.py` path as Claude Code).
 
 Parallel safety:
 
@@ -248,35 +247,23 @@ def _update_agents(project_dir: Path) -> bool:
     return True
 
 
-def _codex_stop_command() -> str:
-    hook = Path(__file__).resolve().parent.parent / 'hooks' / 'codex-stop.py'
-    return f"{shlex.quote(sys.executable)} {shlex.quote(str(hook))}"
-
-
-def _update_codex_hooks(project_dir: Path) -> bool:
+def _remove_project_codex_hook(project_dir: Path) -> bool:
+    """Drop the old per-project Codex Stop hook; the global one in
+    ~/.codex/hooks.json (scripts/install.py) covers every project. Codex asks to
+    trust each hook file, and an untrusted project hook silently lost the chats."""
     hooks_path = project_dir / ".codex" / "hooks.json"
-    command = _codex_stop_command()
-
-    data: dict
-    if hooks_path.exists():
-        try:
-            data = json.loads(hooks_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Refusing to overwrite invalid JSON: {hooks_path}") from exc
-        except OSError as exc:
-            raise RuntimeError(f"Cannot read hooks file: {hooks_path}") from exc
-    else:
-        data = {}
-
-    hooks = data.setdefault("hooks", {})
-    stop_entries = hooks.setdefault("Stop", [])
-    if not isinstance(stop_entries, list):
-        stop_entries = []
-        hooks["Stop"] = stop_entries
-
+    if hooks_path.is_symlink() or not hooks_path.is_file():
+        return False
+    try:
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Refusing to rewrite invalid JSON: {hooks_path}") from exc
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict) or not isinstance(hooks.get("Stop"), list):
+        return False
     before = json.dumps(data, sort_keys=True)
     kept = []
-    for entry in stop_entries:
+    for entry in hooks["Stop"]:
         if not isinstance(entry, dict):
             kept.append(entry)
             continue
@@ -284,25 +271,21 @@ def _update_codex_hooks(project_dir: Path) -> bool:
             isinstance(hook, dict) and "hooks/codex-stop.py" in str(hook.get("command", ""))
         )]
         if remaining:
-            entry = dict(entry)
-            entry["hooks"] = remaining
-            kept.append(entry)
-    hooks["Stop"] = kept
-    hooks["Stop"].append(
-        {
-            "hooks": [
-                {
-                    "type": "command",
-                    "command": command,
-                }
-            ]
-        }
-    )
+            kept.append({**entry, "hooks": remaining})
+    if kept:
+        hooks["Stop"] = kept
+    else:
+        hooks.pop("Stop")
     if json.dumps(data, sort_keys=True) == before:
         return False
-
-    hooks_path.parent.mkdir(parents=True, exist_ok=True)
-    hooks_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if not any(hooks.values()) and set(data) == {"hooks"}:
+        hooks_path.unlink()
+        try:
+            hooks_path.parent.rmdir()
+        except OSError:
+            pass
+    else:
+        hooks_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return True
 
 
@@ -348,8 +331,8 @@ def init(project_dir: Path) -> dict:
     if _update_agents(project_dir):
         created.append("AGENTS.md (created or updated)")
 
-    if _update_codex_hooks(project_dir):
-        created.append(".codex/hooks.json (updated)")
+    if _remove_project_codex_hook(project_dir):
+        created.append(".codex/hooks.json (project hook removed, global hook used)")
 
     config_path = project_dir / ".cmc-config.json"
     if not config_path.exists():
