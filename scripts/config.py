@@ -83,6 +83,8 @@ _DEFAULTS = {
     "max_extract_chars": 15_000,
     "compile_after_hour": 4,
     "chunk_chars": 40_000,
+    # 1 = the compiler never edits a module's "Сейчас": decisions wait for user confirmation.
+    "confirm_decisions": 0,
 }
 
 
@@ -116,6 +118,7 @@ MAX_EXTRACT_TURNS = _config_value("max_extract_turns")
 MAX_EXTRACT_CHARS = _config_value("max_extract_chars")
 COMPILE_AFTER_HOUR = _config_value("compile_after_hour")
 CHUNK_CHARS = _config_value("chunk_chars")
+CONFIRM_DECISIONS = bool(_config_value("confirm_decisions"))
 
 
 # ── Timezone / clock helpers ───────────────────────────────────────────
