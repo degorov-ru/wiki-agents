@@ -371,6 +371,7 @@ with shell quoting, without launching uv. Empty `matcher` catches all events.
 - Reads `wiki/index.md` and the most recent daily log
 - Outputs JSON to stdout: `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "..."}}`
 - Claude sees the knowledge base index at the start of every session
+- New chat (any `source` except `compact`): flushes every buffer in `.cmc/pending/`, however fresh. While those flushes run it puts a wait note first: the agent tells the user it is checking memory and runs `scripts/wait_memory.py <project>`, which waits for them (max 2 min) and prints the fresh day index. Project dir: `CLAUDE_PROJECT_DIR`, else hook input `cwd` (Codex), else cwd
 - Max context: 20,000 characters
 
 **`session-end.py`** (SessionEnd)

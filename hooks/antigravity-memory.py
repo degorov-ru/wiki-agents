@@ -30,7 +30,7 @@ def handle(event: str, payload: dict) -> dict:
         return {}
 
     if event == "SessionStart":
-        context = runpy.run_path(str(TOOL_ROOT / "hooks" / "session-start.py"))["build_context"](project)
+        context = runpy.run_path(str(TOOL_ROOT / "hooks" / "session-start.py"))["build_context"](project, new_chat=True)
         return {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
 
     if payload.get("fullyIdle") is False or (project / ".cmc" / "purge-paused").exists():

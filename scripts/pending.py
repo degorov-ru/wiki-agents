@@ -288,3 +288,33 @@ def _recover_orphans(project_dir: Path, min_age_seconds: int) -> int:
             continue
         spawned += claim_flush(target, sid, project_dir)
     return spawned
+
+
+def flush_all_now(project_dir: Path) -> int:
+    """New chat start: hand EVERY waiting buffer of the project to flush.py,
+    however fresh, so the new chat reads a complete daily log."""
+    with project_lock(project_dir):
+        _recover_capture(project_dir)
+        return _recover_orphans(project_dir, 0)
+
+
+def flushes_running(project_dir: Path) -> list[Path]:
+    """Context files whose flush.py worker is still alive."""
+    state = managed_dir(validate_layout(project_dir, create_state=True), ".cmc")
+    files = list((state / "pending").glob("*.flushing.md")) + list(state.glob("codex-flush-*.md"))
+    running = []
+    for ctx in files:
+        try:
+            pid = json.loads(ctx.with_suffix(".retry.json").read_text()).get("pid")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(pid, int) or pid <= 0:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        running.append(ctx)
+    return running

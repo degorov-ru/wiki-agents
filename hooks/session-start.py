@@ -168,19 +168,43 @@ def _maybe_trigger_compilation(project_dir: Path) -> None:
         pass
 
 
-def _maybe_recover_pending(project_dir: Path) -> None:
-    """Flush raw-capture buffers orphaned by sessions that ended without a
-    SessionEnd (abrupt close / crash). recover_orphans spawns detached flush.py
-    jobs (CLAUDE_INVOKED_BY set), so it returns immediately and cannot recurse."""
+def _maybe_recover_pending(project_dir: Path, new_chat: bool = False) -> bool:
+    """Flush raw-capture buffers waiting in .cmc/pending/. Detached flush.py
+    jobs (CLAUDE_INVOKED_BY set), so this returns immediately and cannot recurse.
+
+    A new chat flushes every buffer, however fresh: chats in T3 and similar apps
+    never send SessionEnd, so their last turns would otherwise wait there and the
+    new chat would read a stale daily log. Returns True when flushes are running
+    and the agent must wait for them (see wait_memory.py)."""
     try:
         scripts = Path(__file__).resolve().parent.parent / "scripts"
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))
-        from pending import recover_orphans
+        from pending import flush_all_now, flushes_running, recover_orphans
 
-        recover_orphans(project_dir)
+        if not new_chat:
+            recover_orphans(project_dir)
+            return False
+        flush_all_now(project_dir)
+        return bool(flushes_running(project_dir))
     except Exception:
-        pass
+        return False
+
+
+def _wait_note(project_dir: Path) -> str:
+    import shlex
+
+    script = Path(__file__).resolve().parent.parent / "scripts" / "wait_memory.py"
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} {shlex.quote(str(project_dir))}"
+    return (
+        "## ВНИМАНИЕ: память проекта ещё записывается\n\n"
+        "Прошлые чаты этого проекта прямо сейчас дописываются в daily. "
+        "Оглавление «Recent Daily Log» ниже может быть устаревшим, по нему не отвечай.\n\n"
+        "Первым делом, до любых других действий:\n"
+        "1. Напиши Диме одной строкой: «Проверяю память проекта, подожди немного».\n"
+        f"2. Выполни команду (ждёт до 2 минут): `{cmd}`\n"
+        "3. Дальше работай по её выводу: там свежее оглавление сегодняшних чатов."
+    )
 
 
 def _maybe_migrate_ai_memory(project_dir: Path) -> str | None:
@@ -273,9 +297,9 @@ def _maybe_init_project(project_dir: Path) -> str | None:
         return f"(project memory init error: {e})"
 
 
-def _discover_project_dir() -> Path:
-    val = os.environ.get("CLAUDE_PROJECT_DIR")
-    if val:
+def _discover_project_dir(hook_input: dict | None = None) -> Path:
+    val = os.environ.get("CLAUDE_PROJECT_DIR") or (hook_input or {}).get("cwd")
+    if isinstance(val, str) and val:
         return Path(val).expanduser().resolve()
     return Path(os.getcwd()).resolve()
 
@@ -286,7 +310,7 @@ def _truncate(text: str, max_chars: int) -> str:
     return text[:max_chars].rstrip() + "\n…(truncated)"
 
 
-def build_context(project_dir: Path) -> str:
+def build_context(project_dir: Path, new_chat: bool = False) -> str:
     project_dir = memory_project(project_dir)
     today = datetime.now(timezone.utc).astimezone()
     max_index, max_log_lines, max_total = _budget(project_dir)
@@ -333,9 +357,10 @@ def build_context(project_dir: Path) -> str:
         recent = _read_recent_daily(daily_dir, max_log_lines)
         parts.append(f"## Recent Daily Log\n\n{recent}")
 
-        # Recover raw-capture buffers orphaned by an abrupt close (no SessionEnd):
-        # flush them through Grok now. Detached, does not block startup.
-        _maybe_recover_pending(project_dir)
+        # Flush raw-capture buffers left without SessionEnd. Detached, does not
+        # block startup; on a new chat the agent waits for them (wait note).
+        if _maybe_recover_pending(project_dir, new_chat):
+            parts.insert(2, _wait_note(project_dir))
 
         # Wake-on-resume: fire-and-forget compile if past the configured
         # hour and any daily log is pending. Detached, does not block startup.
@@ -480,8 +505,8 @@ def _read_hook_input() -> dict:
 
 def main() -> None:
     hook_input = _read_hook_input()
-    project_dir = _discover_project_dir()
-    context = build_context(project_dir)
+    project_dir = _discover_project_dir(hook_input)
+    context = build_context(project_dir, new_chat=hook_input.get("source") != "compact")
     if hook_input.get("source") == "compact":
         try:
             extra = build_compact_context(project_dir, hook_input)
