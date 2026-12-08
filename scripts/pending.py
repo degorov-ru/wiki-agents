@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from time import time
+from types import SimpleNamespace
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = TOOL_ROOT / "scripts"
@@ -171,17 +172,44 @@ def _spawn_flush(context_file: Path, flush_id: str, project_dir: Path):
     env["CLAUDE_INVOKED_BY"] = "memory_flush"
     env["CMC_PROJECT_DIR"] = str(project_dir)
 
-    kwargs: dict = {"env": env}
     if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-    else:
-        kwargs["start_new_session"] = True
+        return subprocess.Popen(
+            cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
+    return SimpleNamespace(pid=_spawn_orphan(cmd, env))
 
-    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
+
+def _spawn_orphan(cmd: list[str], env: dict) -> int | None:
+    """Start cmd as a grandchild re-parented to launchd/init (double fork).
+
+    A plain start_new_session child is still a descendant of the hook. Claude Code
+    cancels a slow SessionEnd hook and kills its whole process tree, so the flush
+    died mid-call and the chat's last turns stayed out of daily/ until the next
+    chat. After the double fork the flush is no longer in that tree."""
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(read_fd)
+            os.setsid()
+            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.write(write_fd, str(proc.pid).encode())
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    os.waitpid(pid, 0)
+    with os.fdopen(read_fd, "rb") as pipe:
+        data = pipe.read()
+    if not data:
+        raise OSError("flush spawn failed")
+    return int(data)
 
 
-def claim_flush(context_file: Path, flush_id: str, project_dir: Path) -> bool:
-    """Called under pending.lock; retain failures, stop after three attempts."""
+def claim_flush(context_file: Path, flush_id: str, project_dir: Path, now: bool = False) -> bool:
+    """Called under pending.lock; retain failures, stop after three attempts.
+
+    now=True (a new chat is waiting) skips the retry delay of a dead worker."""
     project_dir = validate_layout(project_dir, create_state=True)
     state_dir = managed_dir(project_dir, ".cmc")
     try:
@@ -208,7 +236,7 @@ def claim_flush(context_file: Path, flush_id: str, project_dir: Path) -> bool:
     retry_after = state.get("retry_after", 0)
     if not isinstance(attempts, int) or not 0 <= attempts < 3 or not isinstance(retry_after, (int, float)):
         return False
-    if time() < retry_after:
+    if time() < retry_after and not now:
         return False
     pid = state.get("pid")
     if isinstance(pid, int) and pid > 0 and sys.platform != "win32":
@@ -264,7 +292,7 @@ def recover_orphans(project_dir: Path, min_age_seconds: int = 600) -> int:
         return _recover_orphans(project_dir, min_age_seconds)
 
 
-def _recover_orphans(project_dir: Path, min_age_seconds: int) -> int:
+def _recover_orphans(project_dir: Path, min_age_seconds: int, now: bool = False) -> int:
     pending = _pending_dir(project_dir)
     if not pending.exists():
         return 0
@@ -286,7 +314,7 @@ def _recover_orphans(project_dir: Path, min_age_seconds: int) -> int:
                 buf.rename(target)
         except OSError:
             continue
-        spawned += claim_flush(target, sid, project_dir)
+        spawned += claim_flush(target, sid, project_dir, now=now)
     return spawned
 
 
@@ -295,7 +323,7 @@ def flush_all_now(project_dir: Path) -> int:
     however fresh, so the new chat reads a complete daily log."""
     with project_lock(project_dir):
         _recover_capture(project_dir)
-        return _recover_orphans(project_dir, 0)
+        return _recover_orphans(project_dir, 0, now=True)
 
 
 def flushes_running(project_dir: Path) -> list[Path]:
