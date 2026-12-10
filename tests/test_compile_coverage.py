@@ -377,6 +377,22 @@ if won:
         self.assertIn(json.dumps(base), seen[0])
         self.assertIn('Chunk 2 of 2:\nFinal orange.', seen[0])
 
+    def test_old_conflict_does_not_block_but_touched_text_does(self):
+        base = self._legacy_content('Pay 14 340 by 25.12.\n\nClosed by overpayment.')
+        old = {'article': 'concepts/a.md', 'quotes': ['«Pay 14 340  by 25.12.»', 'Closed by overpayment.'],
+               'problem': 'старая строка спорит с новой'}
+        audit = compiler._audit_proposal({'changes': []}, {'wiki/concepts/a.md': base}, 'daily/day.md', 's', '',
+            lambda *a: self._reply({'errors': [], 'warnings': [], 'preexisting': [old]}))
+        self.assertEqual([], audit['errors'])
+        self.assertEqual([{'article': 'wiki/concepts/a.md', 'problem': 'старая строка спорит с новой'}],
+                         audit['preexisting'])
+        edited = {'changes': [{'path': 'wiki/concepts/a.md', 'content': base.replace('Closed', 'Now closed')}]}
+        for proposal, item in ((edited, old), ({'changes': []}, {**old, 'quotes': ['Invented quote']})):
+            audit = compiler._audit_proposal(proposal, {'wiki/concepts/a.md': base}, 'daily/day.md', 's', '',
+                lambda *a, item=item: self._reply({'errors': [], 'warnings': [], 'preexisting': [item]}))
+            self.assertEqual([], audit['preexisting'])
+            self.assertEqual(1, len(audit['errors']))
+
     def test_changed_source_or_compiler_invalidates_verified_checkpoint(self):
         for changed in ('source', 'compiler'):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temp:
