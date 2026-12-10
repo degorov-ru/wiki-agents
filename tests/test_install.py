@@ -64,5 +64,14 @@ class InstallTests(unittest.TestCase):
         self.assertNotIn("выполни /hooks", report)
 
 
+class HookCommandQuotingTests(unittest.TestCase):
+    def test_hook_command_shell_quotes_tool_path(self):
+        import shlex
+        with patch.object(INSTALL, "TOOL_ROOT", Path("/tmp/tool-$(bad)")):
+            command = INSTALL._command("codex-stop.py")
+        self.assertIn("'", command)
+        self.assertEqual([INSTALL.sys.executable, "/tmp/tool-$(bad)/hooks/codex-stop.py"], shlex.split(command))
+        self.assertNotIn("uv run", command)
+
 if __name__ == "__main__":
     unittest.main()

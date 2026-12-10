@@ -48,14 +48,12 @@ class InitProjectTests(unittest.TestCase):
             self.assertIn("Keep this.", content)
             self.assertEqual(1, content.count(initializer.AGENTS_BLOCK_START))
 
-    def test_codex_hook_command_shell_quotes_tool_path(self) -> None:
-        with patch.object(initializer.Path, "resolve", return_value=Path("/tmp/tool-$(bad)/scripts/init_project.py")):
-            command = initializer._codex_stop_command()
-        self.assertIn("'", command)
-        self.assertIn("$(bad)", command)
-        import shlex
-        self.assertEqual(initializer.sys.executable, shlex.split(command)[0])
-        self.assertNotIn('uv run', command)
+    def test_init_does_not_create_project_codex_hook(self) -> None:
+        # Since 76ee0c1 Codex uses one global hook in ~/.codex/hooks.json (scripts/install.py).
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            initializer.init(project)
+            self.assertFalse((project / ".codex/hooks.json").exists())
 
     def test_existing_legacy_guides_are_left_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,7 +66,7 @@ class InitProjectTests(unittest.TestCase):
                 content = (project / name).read_text(encoding="utf-8")
                 self.assertEqual(rule + "\n", content)
 
-    def test_init_replaces_stale_codex_hook_and_preserves_other_hooks(self) -> None:
+    def test_init_removes_stale_codex_hook_and_preserves_other_hooks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             hooks = project / ".codex/hooks.json"
@@ -76,7 +74,7 @@ class InitProjectTests(unittest.TestCase):
             hooks.write_text('{"hooks":{"Stop":[{"hooks":[{"command":"uv run --directory /old python hooks/codex-stop.py"},{"command":"keep"}]}]}}')
             initializer.init(project)
             commands = [hook["command"] for entry in __import__("json").loads(hooks.read_text())["hooks"]["Stop"] for hook in entry["hooks"]]
-            self.assertEqual(1, sum("hooks/codex-stop.py" in command for command in commands))
+            self.assertEqual(0, sum("hooks/codex-stop.py" in command for command in commands))
             self.assertIn("keep", commands)
 
 
