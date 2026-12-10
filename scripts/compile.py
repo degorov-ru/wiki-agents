@@ -172,13 +172,36 @@ def _move_pending_out_of_current(content: str, current: str | None) -> str | Non
     return rest[:match.start()] + current.rstrip("\n") + "\n\n" + pending + tail
 
 
+MODULE_SECTIONS = ("Сейчас", "Ждёт подтверждения", "Открытые предложения", "История")
+_MODULE_PATH_RE = re.compile(r"(^|/)modul-[^/]*\.md$")
+
+
+def ensure_module_skeleton(text: str) -> str:
+    """Add missing empty module sections in MODULE_SECTIONS order. Existing text stays byte-for-byte."""
+    def find(name):
+        m = re.search(rf"^## {re.escape(name)}(?=[ (\n]|$)", text, re.M)
+        return m.start() if m else None
+    for i, name in enumerate(MODULE_SECTIONS):
+        if find(name) is not None:
+            continue
+        later = [pos for pos in (find(n) for n in MODULE_SECTIONS[i + 1:]) if pos is not None]
+        if later:
+            pos = min(later)
+            text = text[:pos] + f"## {name}\n\n" + text[pos:]
+        else:
+            text = text.rstrip("\n") + f"\n\n## {name}\n"
+    return text
+
+
 def _guard_current_state(changes: dict, supplied: dict) -> None:
     """With confirm_decisions, a module's "Сейчас" section is the user's: the compiler may not touch it."""
     if not CONFIRM_DECISIONS:
         return
     for path, content in changes.items():
         base = supplied.get(path)
-        if base is None or not re.search(r"(^|/)modul-[^/]*\.md$", path):
+        if _MODULE_PATH_RE.search(path):
+            changes[path] = content = ensure_module_skeleton(content)
+        if base is None or not _MODULE_PATH_RE.search(path):
             continue
         before, after = _CURRENT_RE.search(base), _CURRENT_RE.search(content)
         if (before.group(0) if before else None) != (after.group(0) if after else None):
@@ -393,15 +416,23 @@ def _select_articles(source, existing, call):
 
 def _module_rule():
     if CONFIRM_DECISIONS:
-        return ("Module articles (concepts/modul-*): \"## Сейчас\" is the user's. It spans from its heading to the next\n"
-                "level-2 heading and includes all its ### subsections (\"Используем\", \"Не используем сейчас\" etc.).\n"
-                "Never add, change or remove anything inside it. Algorithm for each user decision:\n"
-                "1. Find the matching module.\n"
-                "2. If it has a \"## Ждёт подтверждения\" section, append one line at its end:\n"
-                "   \"- YYYY-MM-DD · what · exact user words · source\".\n"
-                "3. If not, create it: edit the module's \"## История\" heading, old \"## История\", new\n"
-                "   \"## Ждёт подтверждения\\n- <line>\\n\\n## История\". Never insert it anywhere else and never as ###.\n"
-                "The user confirms in the morning, then an agent moves it into \"Сейчас\". Same for accepted proposals.")
+        # Для человека: как устроен модуль и кто что в нём пишет.
+        # "## Сейчас"               — действующие решения Димы. Пишет только агент после "да" Димы
+        #                             или проверяющий с доказательством. Сборка не трогает.
+        # "## Ждёт подтверждения"   — новые решения из чатов. Пишет сборка (одна строка в конец),
+        #                             читает ночной проверяющий, остаток утром видит Дима.
+        # "## Открытые предложения" — идеи агентов без ответа Димы.
+        # "## История"              — откуда что взялось (дата · кто · что · источник).
+        # Разделы создаёт код (ensure_module_skeleton), сборке их искать и создавать не нужно.
+        return ("Module articles (concepts/modul-*) always have these level-2 sections, in this order:\n"
+                "\"## Сейчас\" = the user's current decisions. Read-only for you: never change anything from\n"
+                "its heading to the next level-2 heading, including its ### subsections.\n"
+                "\"## Ждёт подтверждения\" = new user decisions waiting for a check. This is the ONLY place for them.\n"
+                "\"## Открытые предложения\" = agent proposals without the user's answer.\n"
+                "\"## История\" = dated log of changes.\n"
+                "Rule: for each new user decision, find the matching module and append ONE line at the end of its\n"
+                "\"## Ждёт подтверждения\" section: \"- YYYY-MM-DD · what · exact user words · source\".\n"
+                "The section always exists; never create, move or rename sections. Same for accepted proposals.")
     return ("If the catalog has module articles (concepts/modul-*), put each user decision into the matching module:\n"
             "rewrite its current-state section and append a dated history line (date, who, what, source).")
 
@@ -676,6 +707,8 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
             rel = article_path.relative_to(KNOWLEDGE_DIR)
             raw = article_path.read_bytes()
             existing[str(rel)] = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            if CONFIRM_DECISIONS and _MODULE_PATH_RE.search(str(rel)):
+                existing[str(rel)] = ensure_module_skeleton(existing[str(rel)])
             current_versions["wiki/" + str(rel)] = hashlib.sha256(raw).hexdigest()
         if wiki_versions is None:
             wiki_versions = current_versions
