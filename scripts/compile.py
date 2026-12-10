@@ -589,6 +589,31 @@ def _audit_module_rule():
             "never errors: this update cannot fix them. Prefix such warnings with \"Сейчас устарело:\".\n")
 
 
+def _drop_rejected_articles(proposal: dict, audit: dict) -> tuple[dict, dict]:
+    """Audit errors that name a changed article drop only that article's change, not the whole day.
+
+    An error that names no changed article keeps failing the chunk (nothing to drop safely).
+    """
+    if not audit["errors"]:
+        return proposal, audit
+    changes = proposal.get("changes", [])
+    def names(path):
+        return (path, path.removeprefix("wiki/"), Path(path).name)
+    blamed, unknown = {}, []
+    for error in audit["errors"]:
+        hit = [c["path"] for c in changes if any(n in error for n in names(c["path"]))]
+        for path in hit:
+            blamed.setdefault(path, []).append(error)
+        if not hit:
+            unknown.append(error)
+    if unknown or not blamed:
+        return proposal, audit
+    kept = [c for c in changes if c["path"] not in blamed]
+    dropped = [{"article": path, "problem": " | ".join(errs)[:600]} for path, errs in blamed.items()]
+    return ({"result": "changes" if kept else "noop", "changes": kept},
+            {**audit, "errors": [], "dropped": dropped})
+
+
 def _audit_proposal(proposal, bases, source_rel, source, chronology, call):
     response = call(f"""Audit this memory update against the source and COMPLETE before/after articles.
 Return errors for concrete factual defects: invented claims, lost unrelated old facts, altered
@@ -695,6 +720,7 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
     draft_paths = []
     warnings = []
     preexisting = []
+    dropped = []
 
     for i, chunk_text in enumerate(chunks, 1):
         # Re-read wiki state each chunk so later chunks see earlier output.
@@ -806,11 +832,13 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
                     proposal = {"result": "changes" if merged else "noop", "changes": [
                         {"path": path, "content": content} for path, content in merged.items()]}
                     audit = _audit_proposal(proposal, bases, source_rel, safe_chunk, chronology, call)
+                proposal, audit = _drop_rejected_articles(proposal, audit)
                 atomic_write_text(draft_path, json.dumps({**draft_key, "proposal": proposal,
                     "audit": audit, "verified": not audit["errors"]}, ensure_ascii=False))
                 if audit["errors"]:
                     raise ValueError("content audit failed: " + "; ".join(audit["errors"])[:1000])
             warnings.extend(audit["warnings"])
+            dropped.extend(audit.get("dropped", []))
             preexisting.extend(item for item in audit.get("preexisting", []) if item not in preexisting)
             for change in proposal.get("changes", []):
                 pending_changes[change["path"]] = change["content"]
@@ -829,8 +857,11 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
         if current_versions != wiki_versions:
             record_failure("wiki_changed", "wiki changed while the model was running")
             return total_cost
-        if pending_changes or preexisting:
+        if pending_changes or preexisting or dropped:
             entry = f"## [{now_iso()}] compile | {source_rel}\n- Source: {source_rel}\n"
+            if dropped:
+                entry += ("- Отброшенные правки (проверка нашла ошибку, остальные правки дня опубликованы; вопрос Диме):\n"
+                          + "".join(f"  - {item['article']}: {item['problem']}\n" for item in dropped))
             if preexisting:
                 entry += ("- Старые противоречия (были в статьях до этой сборки, сборка их не правила; вопрос Диме):\n"
                           + "".join(f"  - {item['article']}: {item['problem']}\n" for item in preexisting))

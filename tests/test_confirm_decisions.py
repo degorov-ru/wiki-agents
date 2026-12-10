@@ -73,3 +73,16 @@ def test_new_module_gets_skeleton(monkeypatch):
 def test_rule_says_append_only(monkeypatch):
     c = _compile(monkeypatch, True)
     assert "never create, move or rename sections" in c._module_rule()
+
+
+def test_audit_error_drops_only_that_article(monkeypatch):
+    c = _compile(monkeypatch, True)
+    prop = {"result": "changes", "changes": [{"path": "wiki/concepts/a.md", "content": "A"},
+                                             {"path": "wiki/concepts/b.md", "content": "B"}]}
+    audit = {"errors": ["`wiki/concepts/a.md`: неверная дата"], "warnings": [], "preexisting": []}
+    p, a = c._drop_rejected_articles(prop, audit)
+    assert [x["path"] for x in p["changes"]] == ["wiki/concepts/b.md"]
+    assert a["errors"] == [] and a["dropped"][0]["article"] == "wiki/concepts/a.md"
+    audit2 = {"errors": ["что-то не так в целом"], "warnings": [], "preexisting": []}
+    p2, a2 = c._drop_rejected_articles(prop, audit2)
+    assert a2["errors"] and len(p2["changes"]) == 2
