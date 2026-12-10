@@ -166,6 +166,29 @@ assert len(list((Path(os.environ["CMC_PROJECT_DIR"]) / "daily").glob("*.md"))) =
             self.assertFalse((root / ".cmc/pending/session.md").exists())
             self.assertTrue((root / ".cmc/purge-paused").exists())
 
+    def test_limit_defer_does_not_burn_attempts_and_retries_after_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".cmc/pending").mkdir(parents=True)
+            context = root / ".cmc/pending/session.flushing.md"
+            context.write_text("important decision")
+            with patch.object(pending, "_spawn_flush", return_value=None) as spawn, patch.object(pending, "time", return_value=1000):
+                self.assertEqual(pending.recover_orphans(root, 0), 1)
+                pending.defer_limit_retry(context, root, retry_after=2500)
+                meta = json.loads(context.with_suffix(".retry.json").read_text())
+                self.assertEqual(meta["attempts"], 0)
+                self.assertTrue(meta["limit_deferred"])
+                self.assertEqual(meta["retry_after"], 2500)
+                # Before reset: skipped
+                self.assertEqual(pending.recover_orphans(root, 0), 0)
+                limit_waiting, failed = pending.stalled_flushes(root)
+                self.assertEqual(len(limit_waiting), 1)
+                self.assertEqual(len(failed), 0)
+            with patch.object(pending, "_spawn_flush", return_value=None) as spawn2, patch.object(pending, "time", return_value=2600):
+                # After reset: retried automatically
+                self.assertEqual(pending.recover_orphans(root, 0), 1)
+                self.assertEqual(spawn2.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

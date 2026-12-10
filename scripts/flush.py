@@ -43,7 +43,8 @@ from config import (
     memory_enabled,
 )
 from memory_contract import redact_sensitive
-from pending import project_lock
+from model_client import is_limit_error
+from pending import defer_limit_retry, project_lock
 from path_safety import append_text, atomic_write_text
 
 ensure_state_dir()
@@ -215,7 +216,8 @@ repetitions of what the recent digest already says.
 
 Do not repeat lines that are already in the recent digest below.
 If the chunk has at least one Dima ("User") message, never answer FLUSH_OK: write his line.
-Only a chunk with no Dima message and nothing worth keeping may be answered exactly: FLUSH_OK
+If an agent completed a task, changed code/data, closed items, or reported results (even in a chat started by "Other agent" with no Dima message), never answer FLUSH_OK: write the agent's result line.
+Only a chunk with no Dima message and only empty/progress chatter may be answered exactly: FLUSH_OK
 """
 
 
@@ -415,7 +417,11 @@ def _main_locked():
     # session, even when nothing of value was saved.
     if not result.get("ok"):
         logging.error("Result: FLUSH_ERROR: %s", result.get("error"))
-        logging.info("Keeping context for retry: %s", context_file)
+        if result.get("rate_limited") or is_limit_error(result.get("error")):
+            defer_limit_retry(context_file, PROJECT_DIR, result.get("retry_after"))
+            logging.info("Deferred context until limit resets: %s", context_file)
+        else:
+            logging.info("Keeping context for retry: %s", context_file)
         maybe_trigger_compilation()
         return
     logging.info("Result: %s engine=%s", "saved to chat digest" if saved else "FLUSH_OK",

@@ -234,10 +234,19 @@ def claim_flush(context_file: Path, flush_id: str, project_dir: Path, now: bool 
         return False
     attempts = state.get("attempts", 0)
     retry_after = state.get("retry_after", 0)
+    limit_deferred = bool(state.get("limit_deferred"))
     if not isinstance(attempts, int) or not 0 <= attempts < 3 or not isinstance(retry_after, (int, float)):
         return False
-    if time() < retry_after and not now:
-        return False
+    if time() < retry_after:
+        if not now:
+            return False
+        if limit_deferred:
+            try:
+                from model_client import any_engine_ready
+                if not any_engine_ready():
+                    return False
+            except Exception:
+                return False
     pid = state.get("pid")
     if isinstance(pid, int) and pid > 0 and sys.platform != "win32":
         try:
@@ -261,6 +270,40 @@ def claim_flush(context_file: Path, flush_id: str, project_dir: Path, now: bool 
         state["pid"] = proc.pid
         atomic_write_text(receipt, json.dumps(state))
     return True
+
+
+def defer_limit_retry(context_file: Path, project_dir: Path, retry_after: float | None = None) -> None:
+    """Rate-limit failures should wait for reset instead of burning fatal retry attempts."""
+    project_dir = validate_layout(project_dir, create_state=True)
+    state_dir = managed_dir(project_dir, ".cmc")
+    try:
+        context_file = contained_file(context_file, state_dir).resolve()
+    except ValueError:
+        return
+    receipt = context_file.with_suffix(".retry.json")
+    if receipt.is_symlink():
+        return
+    with project_lock(project_dir):
+        if not context_file.exists():
+            return
+        try:
+            state = json.loads(receipt.read_text())
+            if not isinstance(state, dict):
+                state = {}
+        except (OSError, ValueError):
+            state = {}
+        attempts = state.get("attempts", 1)
+        if not isinstance(attempts, int):
+            attempts = 1
+        now_ts = time()
+        wait_until = retry_after if isinstance(retry_after, (int, float)) and retry_after > now_ts else now_ts + 1800
+        new_state = {
+            "attempts": max(0, attempts - 1),
+            "retry_after": wait_until,
+            "limit_deferred": True,
+            "flush_id": state.get("flush_id") or context_file.name.split(".")[0],
+        }
+        atomic_write_text(receipt, json.dumps(new_state))
 
 
 def flush_session(project_dir: Path, session_id: str) -> bool:
@@ -346,3 +389,24 @@ def flushes_running(project_dir: Path) -> list[Path]:
             pass
         running.append(ctx)
     return running
+
+
+def stalled_flushes(project_dir: Path) -> tuple[list[Path], list[Path]]:
+    """Pending context files with no live worker: (waiting_for_limit, failed)."""
+    state = managed_dir(validate_layout(project_dir, create_state=True), ".cmc")
+    live = set(flushes_running(project_dir))
+    files = list((state / "pending").glob("*.flushing.md")) + list(state.glob("codex-flush-*.md"))
+    limit_waiting: list[Path] = []
+    failed: list[Path] = []
+    for ctx in files:
+        if ctx in live:
+            continue
+        try:
+            meta = json.loads(ctx.with_suffix(".retry.json").read_text())
+        except (OSError, ValueError):
+            meta = {}
+        if isinstance(meta, dict) and meta.get("limit_deferred"):
+            limit_waiting.append(ctx)
+        else:
+            failed.append(ctx)
+    return limit_waiting, failed

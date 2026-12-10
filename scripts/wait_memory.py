@@ -14,7 +14,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from pending import flushes_running  # noqa: E402
+from pending import flushes_running, stalled_flushes  # noqa: E402
 
 
 def _fresh_index(project_dir: Path) -> str:
@@ -35,12 +35,19 @@ def main() -> int:
         time.sleep(2)
         running = flushes_running(project_dir)
     waited = int(time.time() - start)
+    limit_waiting, failed = stalled_flushes(project_dir)
     if running:
         print(f"Память дописывается дольше {timeout} с ({len(running)} шт.). "
               "Daily может быть неполным: скажи об этом Диме.")
-    elif any(ctx.exists() for ctx in started):
-        print(f"Память обновлена не полностью ({waited} с): пересказ части чатов не получился, "
-              "повтор будет позже. Daily может быть неполным: скажи об этом Диме.")
+    elif limit_waiting or failed or any(ctx.exists() for ctx in started):
+        parts = []
+        if limit_waiting:
+            parts.append(f"{len(limit_waiting)} ждут сброса лимита (допишутся сами)")
+        if failed:
+            parts.append(f"{len(failed)} не удалось записать")
+        detail = ", ".join(parts) or "пересказ части чатов не получился, повтор будет позже"
+        print(f"Память обновлена не полностью ({waited} с): {detail}. "
+              "Daily может быть неполным: скажи об этом Диме.")
     else:
         print(f"Память обновлена за {waited} с.")
     print("\nСвежее оглавление сегодняшних чатов (вместо того, что было при старте):\n")

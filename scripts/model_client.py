@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import os
 import math
+import re
 import subprocess
+from datetime import datetime, timedelta
 from time import monotonic, time
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memory_contract import redact_sensitive
 
@@ -17,7 +20,89 @@ CONFIG_PATH = TOOL_ROOT / "engine.json"
 ENGINES = ("haiku", "luna", "grok")
 COOLDOWN_PATH = TOOL_ROOT / ".engine-cooldown.json"
 LIMIT_COOLDOWN_S = int(os.environ.get("CMC_LIMIT_COOLDOWN_S", str(3 * 60 * 60)))
-LIMIT_MARKERS = ("usage limit", "rate limit", "quota", "too many requests")
+LIMIT_MARKERS = (
+    "usage limit", "usage_limit", "rate limit", "rate_limit",
+    "5-hour limit", "weekly limit", "quota", "too many requests",
+    '"api_error_status":429', "status 429",
+)
+LIMIT_RETRY_BUFFER_S = 120
+
+
+def is_limit_error(error: str | None) -> bool:
+    if not error:
+        return False
+    low = str(error).lower()
+    return any(marker in low for marker in LIMIT_MARKERS)
+
+
+def parse_limit_reset(error: str | None, now: float | None = None) -> float | None:
+    """Parse provider reset timestamp from a limit error message (+buffer)."""
+    if not error:
+        return None
+    text = str(error)
+    now_ts = time() if now is None else now
+    now_dt = datetime.fromtimestamp(now_ts).astimezone()
+
+    # Claude: "You've hit your 5-hour limit · resets 11:30pm (America/Buenos_Aires)"
+    m = re.search(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([^)]+)\))?", text, re.I)
+    if m:
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        ampm = m.group(3).lower()
+        tz_name = (m.group(4) or "").strip()
+        if 1 <= hour <= 12 and 0 <= minute <= 59:
+            hour24 = (hour % 12) + (12 if ampm == "pm" else 0)
+            tz = now_dt.tzinfo
+            if tz_name:
+                try:
+                    tz = ZoneInfo(tz_name)
+                except ZoneInfoNotFoundError:
+                    pass
+            ref = datetime.fromtimestamp(now_ts, tz=tz)
+            cand = ref.replace(hour=hour24, minute=minute, second=0, microsecond=0)
+            if cand.timestamp() <= now_ts:
+                cand += timedelta(days=1)
+            reset_ts = cand.timestamp() + LIMIT_RETRY_BUFFER_S
+            if now_ts < reset_ts <= now_ts + 8 * 86400:
+                return reset_ts
+
+    # Codex: "try again at Dec 10th, 2026 4:45 AM"
+    m = re.search(r"try again at\s+([A-Z][a-z]{2})\s+(\d{1,2})(?:st|nd|rd|th)?,\s+(\d{4})\s+(\d{1,2}:\d{2}\s*[AP]M)", text)
+    if m:
+        try:
+            cand = datetime.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)} {m.group(4)}", "%b %d %Y %I:%M %p")
+            reset_ts = cand.replace(tzinfo=now_dt.tzinfo).timestamp() + LIMIT_RETRY_BUFFER_S
+            if now_ts < reset_ts <= now_ts + 8 * 86400:
+                return reset_ts
+        except ValueError:
+            pass
+
+    # Codex short: "try again at 4:45 AM"
+    m = re.search(r"try again at\s+(\d{1,2}:\d{2}\s*[AP]M)", text, re.I)
+    if m:
+        try:
+            parsed = datetime.strptime(m.group(1).upper(), "%I:%M %p")
+            cand = now_dt.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
+            if cand.timestamp() <= now_ts:
+                cand += timedelta(days=1)
+            reset_ts = cand.timestamp() + LIMIT_RETRY_BUFFER_S
+            if now_ts < reset_ts <= now_ts + 8 * 86400:
+                return reset_ts
+        except ValueError:
+            pass
+    return None
+
+
+def any_engine_ready() -> bool:
+    """True when at least one enabled memory engine is not on cooldown."""
+    try:
+        primary, fallback = load_engines()
+    except ValueError:
+        return True
+    chain = [e for e in (primary, fallback, *ENGINES) if e in ENGINES and not _disabled(e)]
+    if not chain:
+        return False
+    return any(not _cooling(e) for e in chain)
 
 
 MODELS_REGISTRY = Path(os.environ.get("CMC_MODELS_REGISTRY", str(Path.home() / ".agents" / "models.json")))
@@ -47,11 +132,12 @@ def _cooling(engine: str) -> bool:
     return isinstance(entry, dict) and float(entry.get("until", 0)) > time()
 
 
-def _remember_limit(engine: str, error: str, cwd: Path) -> None:
-    """Engine hit its usage limit: skip it until the cooldown ends, count hits."""
+def _remember_limit(engine: str, error: str, cwd: Path) -> float:
+    """Engine hit its usage limit: skip it until reset or cooldown ends, count hits."""
     data = _cooldowns()
     entry = data.get(engine) if isinstance(data.get(engine), dict) else {}
-    entry = {"until": time() + LIMIT_COOLDOWN_S, "hits": int(entry.get("hits", 0)) + 1,
+    until = parse_limit_reset(error) or (time() + LIMIT_COOLDOWN_S)
+    entry = {"until": until, "hits": int(entry.get("hits", 0)) + 1,
              "last_error": error[-200:]}
     data[engine] = entry
     try:
@@ -59,9 +145,11 @@ def _remember_limit(engine: str, error: str, cwd: Path) -> None:
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         tmp.replace(COOLDOWN_PATH)
         from alerts import notify
-        notify(cwd, f"{engine}-limit", f"limit hit #{entry['hits']}, skipped for {LIMIT_COOLDOWN_S // 60} min: {error}")
+        mins = max(1, int((until - time()) // 60))
+        notify(cwd, f"{engine}-limit", f"limit hit #{entry['hits']}, skipped for {mins} min: {error}")
     except Exception:
         pass
+    return until
 
 
 def wiki_context_allowed(project: Path) -> bool:
@@ -138,18 +226,22 @@ def run_text_prompt(prompt: str, cwd: Path, *, max_turns: int = 2, tools: tuple[
     chain = engine_chain(prefer, prefer_fallback, skip)
     errors: list[str] = [] if chain else [f"all memory engines are switched off in {MODELS_REGISTRY}"]
     result: dict = {} if chain else {"ok": False, "error": errors[0]}
+    limit_resets: list[float] = []
     for engine in chain:
         result = _attempt(engine, prompt, cwd, max_turns, tools, json_schema)
         if result.get("ok"):
             break
         error = str(result.get("error") or "unknown error")
         errors.append(f"{engine}: {error}")
-        if any(marker in error.lower() for marker in LIMIT_MARKERS):
-            _remember_limit(engine, error, cwd)
+        if is_limit_error(error):
+            limit_resets.append(_remember_limit(engine, error, cwd))
     if errors and len(errors) < len(chain):
         result["fallback_from"] = chain[0]
         result["primary_error"] = errors[0]
     if not result.get("ok"):
+        if limit_resets:
+            result["rate_limited"] = True
+            result["retry_after"] = min(limit_resets)
         notify(cwd, "Memory", "; ".join(errors))
     result["redacted"] = redacted
     return result

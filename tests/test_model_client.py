@@ -94,6 +94,16 @@ class ModelClientTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertNotIn("grok", [call.args[0] for call in run.call_args_list])
 
+    def test_claude_rate_limit_markers_and_reset_time_parsed(self):
+        err = '{"api_error_type":"rate_limit_error","api_error":"usage_limit_reached","result":"You\'ve hit your 5-hour limit · resets 11:30pm (America/Buenos_Aires)"}'
+        self.assertTrue(model_client.is_limit_error(err))
+        # 2026-12-08 22:57 -03:00 -> reset at 23:30 -03:00 (+120s buffer)
+        from datetime import datetime, timezone, timedelta
+        now_ts = datetime(2026, 12, 8, 22, 57, tzinfo=timezone(timedelta(hours=-3))).timestamp()
+        reset_ts = model_client.parse_limit_reset(err, now=now_ts)
+        expected = datetime(2026, 12, 8, 23, 32, tzinfo=timezone(timedelta(hours=-3))).timestamp()
+        self.assertEqual(reset_ts, expected)
+
 
 if __name__ == "__main__":
     unittest.main()

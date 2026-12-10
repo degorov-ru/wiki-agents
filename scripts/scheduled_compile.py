@@ -129,6 +129,29 @@ def _has_uncompiled_daily(project: Path) -> bool:
     return False
 
 
+def _retry_pending_flushes(project: Path) -> int:
+    """Retry deferred chat flushes (e.g. after a provider limit resets)."""
+    pending_dir = project / ".cmc/pending"
+    if pending_dir.is_symlink() or not pending_dir.is_dir():
+        return 0
+    if not any(pending_dir.glob("*.md")):
+        return 0
+    try:
+        if str(TOOL_ROOT / "scripts") not in sys.path:
+            sys.path.insert(0, str(TOOL_ROOT / "scripts"))
+        from model_client import any_engine_ready
+        from pending import recover_orphans
+        if not any_engine_ready():
+            return 0
+        spawned = recover_orphans(project)
+        if spawned:
+            print(f"{project}: recovered {spawned} pending flush(es)", flush=True)
+        return spawned
+    except Exception as exc:
+        print(f"{project}: pending recovery failed: {type(exc).__name__}", flush=True)
+        return 0
+
+
 def check_projects(projects: list[Path]) -> int:
     failed = False
     all_projects = [*discover_projects(), *projects]
@@ -157,6 +180,7 @@ def check_projects(projects: list[Path]) -> int:
         if (project / ".cmc/purge-paused").exists():
             print(f"{project}: skip: memory paused", flush=True)
             continue
+        _retry_pending_flushes(project)
         env = dict(os.environ, CMC_PROJECT_DIR=str(project))
         try:
             result = subprocess.run([sys.executable, str(TOOL_ROOT / "scripts/maybe_compile.py")],
