@@ -187,7 +187,7 @@ def _guard_current_state(changes: dict, supplied: dict) -> None:
                 changes[path] = moved
                 continue
             raise ValueError(f"{path}: the \"Сейчас\" section is read-only; put new decisions into "
-                             "\"Ждёт подтверждения\" (date, what, source) instead")
+                             "a level-2 \"## Ждёт подтверждения\" section placed directly before \"## История\"")
 
 
 def _request_article_edits(prompt, phase, supplied, existing, call, source_rel):
@@ -393,10 +393,15 @@ def _select_articles(source, existing, call):
 
 def _module_rule():
     if CONFIRM_DECISIONS:
-        return ("If the catalog has module articles (concepts/modul-*), NEVER edit their \"## Сейчас\" section.\n"
-                "Put each user decision into a \"## Ждёт подтверждения\" section of the matching module\n"
-                "(date, what, exact user words, source); the user confirms it in the morning, then an agent moves it.\n"
-                "This also applies to accepted proposals: do not move them into \"Сейчас\" yourself.")
+        return ("Module articles (concepts/modul-*): \"## Сейчас\" is the user's. It spans from its heading to the next\n"
+                "level-2 heading and includes all its ### subsections (\"Используем\", \"Не используем сейчас\" etc.).\n"
+                "Never add, change or remove anything inside it. Algorithm for each user decision:\n"
+                "1. Find the matching module.\n"
+                "2. If it has a \"## Ждёт подтверждения\" section, append one line at its end:\n"
+                "   \"- YYYY-MM-DD · what · exact user words · source\".\n"
+                "3. If not, create it: edit the module's \"## История\" heading, old \"## История\", new\n"
+                "   \"## Ждёт подтверждения\\n- <line>\\n\\n## История\". Never insert it anywhere else and never as ###.\n"
+                "The user confirms in the morning, then an agent moves it into \"Сейчас\". Same for accepted proposals.")
     return ("If the catalog has module articles (concepts/modul-*), put each user decision into the matching module:\n"
             "rewrite its current-state section and append a dated history line (date, who, what, source).")
 
