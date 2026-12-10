@@ -32,3 +32,20 @@ def test_guard_off_by_default(monkeypatch):
     p = "wiki/concepts/modul-dengi.md"
     c._guard_current_state({p: BASE.replace("старое", "новое")}, {p: BASE})
     assert "rewrite its current-state" in c._module_rule()
+
+
+MOD = ("---\ntitle: M\n---\n# M\n\n## Сейчас\n### Используем\n- банк\n\n### Не используем сейчас\n- CRM\n\n"
+       "## История\n- 1\n")
+
+
+def test_pending_inside_current_is_moved_out(monkeypatch):
+    c = _compile(monkeypatch, True)
+    p = "wiki/concepts/modul-dengi.md"
+    for head in ("## Ждёт подтверждения", "### Ждёт подтверждения"):
+        changes = {p: MOD.replace("### Не используем", f"{head}\n- 2026-12-08 · новое\n\n### Не используем")}
+        c._guard_current_state(changes, {p: MOD})
+        assert c._CURRENT_RE.search(changes[p]).group(0) == c._CURRENT_RE.search(MOD).group(0)
+        assert "## Ждёт подтверждения\n- 2026-12-08 · новое\n\n## История" in changes[p]
+    with pytest.raises(ValueError):
+        c._guard_current_state({p: MOD.replace("### Не используем", "### Ждёт подтверждения\n- x\n\n### Не используем")
+                                .replace("- банк", "- другой банк")}, {p: MOD})

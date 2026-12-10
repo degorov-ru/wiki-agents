@@ -147,6 +147,31 @@ def _apply_article_edits(text: str, supplied: dict, existing: dict) -> dict:
 _CURRENT_RE = re.compile(r"^## Сейчас.*?(?=^## |\Z)", re.M | re.S)
 
 
+_PENDING_RE = re.compile(r"^#{2,3} Ждёт подтверждения[^\n]*\n(.*?)(?=^#{2,3} |\Z)", re.M | re.S)
+
+
+def _norm_section(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _move_pending_out_of_current(content: str, current: str | None) -> str | None:
+    """Model often adds "Ждёт подтверждения" inside "Сейчас" (no such section yet, so it picks a spot).
+
+    Move every such block into one "## Ждёт подтверждения" right after "Сейчас". Accept only if the
+    "Сейчас" text then equals the old one; it is restored verbatim. Otherwise None: a real edit, rejected.
+    """
+    if current is None or not _PENDING_RE.search(content):
+        return None
+    items = "\n".join(block.group(1).strip() for block in _PENDING_RE.finditer(content) if block.group(1).strip())
+    rest = _PENDING_RE.sub("", content)
+    match = _CURRENT_RE.search(rest)
+    if not match or _norm_section(match.group(0)) != _norm_section(current):
+        return None
+    pending = f"## Ждёт подтверждения\n{items}\n\n" if items else ""
+    tail = re.sub(r"^\n+", "", rest[match.end():])
+    return rest[:match.start()] + current.rstrip("\n") + "\n\n" + pending + tail
+
+
 def _guard_current_state(changes: dict, supplied: dict) -> None:
     """With confirm_decisions, a module's "Сейчас" section is the user's: the compiler may not touch it."""
     if not CONFIRM_DECISIONS:
@@ -157,6 +182,10 @@ def _guard_current_state(changes: dict, supplied: dict) -> None:
             continue
         before, after = _CURRENT_RE.search(base), _CURRENT_RE.search(content)
         if (before.group(0) if before else None) != (after.group(0) if after else None):
+            moved = _move_pending_out_of_current(content, before.group(0) if before else None)
+            if moved:
+                changes[path] = moved
+                continue
             raise ValueError(f"{path}: the \"Сейчас\" section is read-only; put new decisions into "
                              "\"Ждёт подтверждения\" (date, what, source) instead")
 
