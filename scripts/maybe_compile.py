@@ -103,6 +103,8 @@ def _has_pending_work() -> bool:
         # A failed compile is retried for the same file version at most
         # with a bounded backoff — never in a tight loop.
         failed_at = entry.get("failed_at")
+        if failed_at and entry.get("failures", 0) >= 3:  # как MAX_FAILURES в compile.py
+            continue
         if failed_at:
             if entry.get("stage") == "permission":
                 from model_client import wiki_context_allowed
