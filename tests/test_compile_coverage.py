@@ -462,6 +462,15 @@ if won:
         with self.assertRaisesRegex(ValueError, 'one unique exact old fragment'):
             compiler._apply_article_edits(json.dumps(reply), supplied, {})
 
+    def test_audit_accepts_nested_preexisting_quotes(self):
+        base = self._legacy_content('Alpha fact. Beta fact.')
+        bases = {'wiki/concepts/a.md': base}
+        reply = {'text': json.dumps({'errors': [], 'warnings': [], 'preexisting': [
+            {'article': 'wiki/concepts/a.md', 'quotes': [['Alpha fact.', 'Beta fact.']], 'problem': 'p'}]})}
+        audit = compiler._audit_proposal({'result': 'noop', 'changes': []}, bases, 'daily/x.md', 'src', '',
+                                         lambda *a: reply)
+        self.assertEqual([], audit['errors'])
+
     def test_selection_ignores_unknown_and_repeated_paths(self):
         existing = {'concepts/a.md': 'A', 'concepts/b.md': 'B'}
         reply = {'text': json.dumps({'articles': ['concepts/a.md', 'concepts/ghost.md', 'concepts/a.md']})}

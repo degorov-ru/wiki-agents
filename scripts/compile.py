@@ -663,6 +663,11 @@ The audit covers only supplied complete articles. Do not claim the whole Wiki wa
                 for key in ("errors", "warnings")):
             raise ValueError("invalid content audit")
         items = audit.get("preexisting", [])
+        for item in items if isinstance(items, list) else []:
+            # Models sometimes nest quotes one level deeper: [["a", "b"]] -> ["a", "b"].
+            if isinstance(item, dict) and isinstance(item.get("quotes"), list):
+                item["quotes"] = [q for part in item["quotes"]
+                                  for q in (part if isinstance(part, list) else [part])]
         if not isinstance(items, list) or not all(isinstance(item, dict)
                 and isinstance(item.get("article"), str) and isinstance(item.get("problem"), str)
                 and isinstance(item.get("quotes"), list) and all(isinstance(q, str) for q in item["quotes"])
