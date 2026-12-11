@@ -17,7 +17,9 @@ from memory_contract import redact_sensitive
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = TOOL_ROOT / "engine.json"
-ENGINES = ("haiku", "luna", "grok")
+ENGINES = ("haiku", "luna", "grok", "qwen")
+# Engines tried only when asked for by name (prefer/engine/fallback), never as a generic tail.
+OPT_IN_ENGINES = ("qwen",)
 COOLDOWN_PATH = TOOL_ROOT / ".engine-cooldown.json"
 LIMIT_COOLDOWN_S = int(os.environ.get("CMC_LIMIT_COOLDOWN_S", str(3 * 60 * 60)))
 LIMIT_MARKERS = (
@@ -99,14 +101,14 @@ def any_engine_ready() -> bool:
         primary, fallback = load_engines()
     except ValueError:
         return True
-    chain = [e for e in (primary, fallback, *ENGINES) if e in ENGINES and not _disabled(e)]
+    chain = [e for e in (primary, fallback, *ENGINES) if e in ENGINES and e not in OPT_IN_ENGINES and not _disabled(e)]
     if not chain:
         return False
     return any(not _cooling(e) for e in chain)
 
 
 MODELS_REGISTRY = Path(os.environ.get("CMC_MODELS_REGISTRY", str(Path.home() / ".agents" / "models.json")))
-ENGINE_PROVIDER = {"haiku": "claude", "luna": "codex", "grok": "grok"}
+ENGINE_PROVIDER = {"haiku": "claude", "luna": "codex", "grok": "grok", "qwen": "go"}
 
 
 def _disabled(engine: str) -> bool:
@@ -195,6 +197,9 @@ def _run(engine: str, prompt: str, cwd: Path, max_turns: int, tools: tuple[str, 
     if engine == "grok":
         from grok_client import run_text_prompt as run_grok
         return run_grok(prompt, cwd, max_turns=max_turns, tools=tools, fallback=False, json_schema=json_schema)
+    if engine == "qwen":
+        from kontora_client import run_kontora
+        return run_kontora(prompt, cwd)
     if engine == "luna":
         from luna_client import run_luna
         return run_luna(prompt, cwd, writable=False)
@@ -212,7 +217,8 @@ def engine_chain(prefer: str | None = None, prefer_fallback: bool = False, skip:
     if prefer_fallback and fallback:
         primary, fallback = fallback, primary
     chain: list[str] = []
-    for engine in (prefer, primary, fallback, *ENGINES):
+    tail = tuple(engine for engine in ENGINES if engine not in OPT_IN_ENGINES)
+    for engine in (prefer, primary, fallback, *tail):
         if engine in ENGINES and engine not in chain and engine != skip and not _disabled(engine):
             chain.append(engine)
     ready = [engine for engine in chain if not _cooling(engine)]

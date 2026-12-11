@@ -63,6 +63,36 @@ class ModelClientTests(unittest.TestCase):
         self.assertEqual(result["fallback_from"], "grok")
         self.assertEqual([call.args[0] for call in run.call_args_list], ["grok", "luna"])
 
+    def test_qwen_is_tried_only_when_preferred(self):
+        with patch.object(model_client, 'load_engines', return_value=('haiku', 'luna')), \
+             patch.object(model_client, '_cooling', return_value=False):
+            self.assertNotIn('qwen', model_client.engine_chain())
+            self.assertEqual(['qwen', 'haiku', 'luna', 'grok'], model_client.engine_chain(prefer='qwen'))
+
+    def test_kontora_client_returns_text_and_limit_errors(self):
+        kontora_client = importlib.import_module("kontora_client")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'scripts' / 'razbor').mkdir(parents=True)
+            (root / 'scripts' / 'razbor' / 'modeli.py').write_text('')
+            done = lambda out: type('P', (), {'stdout': out, 'stderr': '', 'returncode': 0})()
+            with patch.object(kontora_client, 'KONTORA_DIR', root), \
+                 patch.object(kontora_client.subprocess, 'run', return_value=done(
+                     'noise\n' + json.dumps({'ok': True, 'text': '- 10:00 Дима: да', 'model': 'go/qwen4-max'}))) as run:
+                result = kontora_client.run_kontora('prompt', root)
+            self.assertTrue(result['ok'])
+            self.assertEqual(('qwen', 'go/qwen4-max', '- 10:00 Дима: да'),
+                             (result['engine'], result['model'], result['text']))
+            self.assertEqual('prompt', run.call_args.kwargs['input'])
+            with patch.object(kontora_client, 'KONTORA_DIR', root), \
+                 patch.object(kontora_client.subprocess, 'run', return_value=done(
+                     json.dumps({'ok': False, 'error': 'rate limit: all busy'}))):
+                result = kontora_client.run_kontora('prompt', root)
+            self.assertFalse(result['ok'])
+            self.assertTrue(model_client.is_limit_error(result['error']))
+        with patch.object(kontora_client, 'KONTORA_DIR', Path('/nonexistent')):
+            self.assertFalse(kontora_client.run_kontora('prompt', Path('.'))['ok'])
+
     def test_engine_on_usage_limit_is_skipped_for_three_hours(self):
         limited = {"ok": False, "engine": "grok", "error": "Usage limit reached"}
         passed = {"ok": True, "engine": "luna", "text": "ok"}

@@ -248,8 +248,9 @@ def run_flush(context: str, recent: str = "", ask_about: bool = False, earlier: 
     return str(result.get("text") or ""), result
 
 
-# The chat's own provider digests it: Claude chats -> Haiku, Codex chats -> Luna (GPT).
-AGENT_ENGINES = {"claude": "haiku", "codex": "luna", "hermes": "luna"}
+# Digests go to Qwen4 Max, then Neon low, via the Kontora model table (Dima's decision 10.12, kontora#62).
+# If that fails, the configured engines (Haiku, Luna) still save the chat.
+AGENT_ENGINES = {"claude": "qwen", "codex": "qwen", "hermes": "qwen"}
 _AGENT = "claude"
 
 
