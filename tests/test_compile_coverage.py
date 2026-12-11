@@ -449,6 +449,19 @@ if won:
                 compiler._apply_article_edits(json.dumps(reply), supplied, {})
             self.assertEqual(original, supplied['wiki/concepts/a.md'])
 
+    def test_unmatched_edit_on_retry_is_dropped_not_whole_day(self):
+        base = self._legacy_content('Old fact.')
+        supplied = {'wiki/concepts/a.md': base}
+        reply = {'edits': [{'path': 'wiki/concepts/a.md', 'old': 'Old fact.', 'new': 'New fact.'},
+                           {'path': 'wiki/concepts/a.md', 'old': 'ghost text', 'new': 'x'}], 'creates': []}
+        skipped = []
+        changed = compiler._apply_article_edits(json.dumps(reply), supplied, {}, skipped)
+        self.assertIn('New fact.', changed['wiki/concepts/a.md'])
+        self.assertEqual(['wiki/concepts/a.md'], [s['article'] for s in skipped])
+        self.assertIn('ghost text', skipped[0]['problem'])
+        with self.assertRaisesRegex(ValueError, 'one unique exact old fragment'):
+            compiler._apply_article_edits(json.dumps(reply), supplied, {})
+
     def test_selection_ignores_unknown_and_repeated_paths(self):
         existing = {'concepts/a.md': 'A', 'concepts/b.md': 'B'}
         reply = {'text': json.dumps({'articles': ['concepts/a.md', 'concepts/ghost.md', 'concepts/a.md']})}

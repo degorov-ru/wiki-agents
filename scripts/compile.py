@@ -101,8 +101,11 @@ def _wiki_path(path):
     return path
 
 
-def _apply_article_edits(text: str, supplied: dict, existing: dict) -> dict:
-    """Only exact, unique replacements may change supplied existing articles."""
+def _apply_article_edits(text: str, supplied: dict, existing: dict, skipped: list | None = None) -> dict:
+    """Only exact, unique replacements may change supplied existing articles.
+
+    With `skipped`, an edit whose old fragment is not found is dropped and recorded
+    there instead of failing the whole day (last attempt only)."""
     try:
         response = json.loads(text)
         edits, creates = response["edits"], response["creates"]
@@ -117,6 +120,10 @@ def _apply_article_edits(text: str, supplied: dict, existing: dict) -> dict:
             if len(old) > 2000:
                 raise ValueError("edit must target a short fragment, not reconstruct an article")
             if path not in working or working[path].count(old) != 1:
+                if skipped is not None and path in working:
+                    skipped.append({"article": path, "problem":
+                        f"правка не применена: фрагмент не найден в статье ({working[path].count(old)} совпадений): {old[:200]!r}"})
+                    continue
                 errors.append(f"edit needs a supplied article and one unique exact old fragment: "
                               f"path={path!r}, matches={working.get(path, '').count(old)}, old={old[:200]!r}")
                 continue
@@ -213,18 +220,23 @@ def _guard_current_state(changes: dict, supplied: dict) -> None:
                              "a level-2 \"## Ждёт подтверждения\" section placed directly before \"## История\"")
 
 
-def _request_article_edits(prompt, phase, supplied, existing, call, source_rel):
-    """Retry once in the same format, always against the same immutable bases."""
+def _request_article_edits(prompt, phase, supplied, existing, call, source_rel, dropped=None):
+    """Retry once in the same format, always against the same immutable bases.
+
+    On the retry an unmatched fragment drops only that edit (into `dropped`), not the day."""
     for attempt in range(2):
         response = call(prompt, phase if not attempt else phase + "-correction", EDIT_SCHEMA)
+        skipped = [] if attempt and dropped is not None else None
         try:
-            changes = _apply_article_edits(response["text"], supplied, existing)
+            changes = _apply_article_edits(response["text"], supplied, existing, skipped)
             _guard_current_state(changes, supplied)
             proposal = _finalize_metadata({"result": "changes" if changes else "noop",
                 "changes": [{"path": path, "content": content} for path, content in changes.items()]},
                 existing, source_rel)
             for change in proposal["changes"]:
                 validate_article(change["content"])
+            if skipped:
+                dropped.extend(skipped)
             return proposal
         except ValueError as exc:
             if attempt:
@@ -814,7 +826,7 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
                 bases = _select_articles(safe_chunk, existing, call)
                 prompt = _build_prompt(source_rel, safe_chunk, part_note, chronology,
                                        schema, existing_articles_context, bases)
-                proposal = _request_article_edits(prompt, "edit", bases, existing, call, source_rel)
+                proposal = _request_article_edits(prompt, "edit", bases, existing, call, source_rel, dropped)
                 atomic_write_text(draft_path, json.dumps({**draft_key, "proposal": proposal}, ensure_ascii=False))
                 audit = _audit_proposal(proposal, bases, source_rel, safe_chunk, chronology, call)
                 for _repair_round in range(REPAIR_ROUNDS):
@@ -826,7 +838,7 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
                                       existing_articles_context, repair_bases)
                         + "\nRepair only these factual errors; retain all already collected facts:\n"
                         + json.dumps(audit["errors"], ensure_ascii=False),
-                        "repair", repair_bases, existing, call, source_rel)
+                        "repair", repair_bases, existing, call, source_rel, dropped)
                     merged = {c["path"]: c["content"] for c in proposal["changes"]}
                     merged.update({c["path"]: c["content"] for c in repair["changes"]})
                     proposal = {"result": "changes" if merged else "noop", "changes": [
