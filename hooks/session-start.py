@@ -341,6 +341,14 @@ def build_context(project_dir: Path, new_chat: bool = False) -> str:
         access = access_file.read_text(encoding="utf-8")
         parts.append(f"## Access Registry\n\n{_truncate(access, 4_000)}")
 
+    try:
+        from kontora_client import kontora_session_context
+        k_ctx = kontora_session_context(project_dir)
+        if k_ctx:
+            parts.append(k_ctx)
+    except Exception:
+        pass
+
     safe_wiki = _safe_dir(wiki_dir, project_dir)
     if safe_wiki is None:
         parts.append(
@@ -506,7 +514,17 @@ def _read_hook_input() -> dict:
 def main() -> None:
     hook_input = _read_hook_input()
     project_dir = _discover_project_dir(hook_input)
-    context = build_context(project_dir, new_chat=hook_input.get("source") != "compact")
+    # Only a really new chat waits for other chats' digests. T3 ends the session
+    # after every reply and resumes it on the next message ("resume"); treating
+    # that as a new chat made each message wait for its own digest.
+    context = build_context(project_dir, new_chat=hook_input.get("source") not in ("compact", "resume"))
+    if hook_input.get("source") == "resume":
+        # The resumed chat already holds the memory block from its start;
+        # build_context above still ran its background housekeeping.
+        context = "\n\n---\n\n".join(context.split("\n\n---\n\n")[:2]) + (
+            "\n\n(Продолжение чата: блок памяти уже загружен в начале. "
+            "Свежее оглавление сегодняшних чатов: daily/ за сегодня.)"
+        )
     if hook_input.get("source") == "compact":
         try:
             extra = build_compact_context(project_dir, hook_input)

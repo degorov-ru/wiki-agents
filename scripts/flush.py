@@ -438,6 +438,12 @@ def _main_locked():
     )
     _remove_context(context_file)
 
+    if saved:
+        try:
+            from kontora_client import kontora_notify_after_flush
+            kontora_notify_after_flush(PROJECT_DIR)
+        except Exception:
+            pass
     maybe_trigger_compilation()
     logging.info("Flush complete for session %s", session_id)
 

@@ -68,3 +68,45 @@ def run_kontora(prompt: str, cwd: Path, *, timeout: int | None = None) -> dict:
         "duration_s": round(time() - started, 1),
         "error": None if ok else str(data.get("error") or "empty Kontora response")[-500:],
     }
+
+
+def _kontora_python() -> Path | None:
+    py = KONTORA_DIR / ".venv" / "bin" / "python"
+    return py if py.is_file() else None
+
+
+def kontora_session_context(project_dir: Path, *, timeout: float = 3.0) -> str:
+    """Inject open Kontora tasks ONLY for explicitly bound IP client workspaces. Fast, 0 tokens, fail-open."""
+    py = _kontora_python()
+    bridge = KONTORA_DIR / "scripts" / "memory" / "project_bridge.py"
+    if py is None or not bridge.is_file():
+        return ""
+    env = os.environ.copy()
+    env["CMC_DISABLED"] = "1"
+    try:
+        proc = subprocess.run(
+            [str(py), "-m", "scripts.memory.project_bridge", "hook-context", str(project_dir)],
+            cwd=str(KONTORA_DIR), capture_output=True, text=True, timeout=timeout, env=env, check=False,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def kontora_notify_after_flush(project_dir: Path) -> None:
+    """Detached background check after a new daily digest is saved. No-op for non-client folders."""
+    py = _kontora_python()
+    bridge = KONTORA_DIR / "scripts" / "memory" / "project_bridge.py"
+    if py is None or not bridge.is_file():
+        return
+    env = os.environ.copy()
+    env["CMC_DISABLED"] = "1"
+    env["CLAUDE_INVOKED_BY"] = "kontora_after_flush"
+    try:
+        subprocess.Popen(
+            [str(py), "-m", "scripts.memory.project_bridge", "hook-after-flush", str(project_dir)],
+            cwd=str(KONTORA_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=env, start_new_session=True,
+        )
+    except Exception:
+        pass
