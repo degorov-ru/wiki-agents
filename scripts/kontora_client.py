@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from time import time
 
@@ -27,8 +28,10 @@ import json, sys
 sys.path.insert(0, "scripts/razbor")
 import modeli
 task, timeout = sys.argv[1], int(sys.argv[2])
+schema = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
 try:
-    text = modeli.ask(task, sys.stdin.read(), timeout=timeout)
+    out = modeli.ask(task, sys.stdin.read(), schema=schema, timeout=timeout)
+    text = json.dumps(out, ensure_ascii=False) if isinstance(out, (dict, list)) else str(out)
     print(json.dumps({"ok": True, "text": text, "model": modeli.last_model, "note": modeli.last_note}))
 except modeli.LimitError as e:
     reset = f" Try again at {e.reset:%H:%M}." if e.reset else ""
@@ -36,24 +39,44 @@ except modeli.LimitError as e:
 """
 
 
-def run_kontora(prompt: str, cwd: Path, *, timeout: int | None = None) -> dict:
+def run_kontora(
+    prompt: str,
+    cwd: Path,
+    *,
+    timeout: int | None = None,
+    task: str | None = None,
+    engine_name: str = "qwen",
+    json_schema: dict | None = None,
+) -> dict:
     timeout = timeout or KONTORA_TIMEOUT
+    use_task = task or KONTORA_TASK
     started = time()
-    base = {"engine": "qwen", "model": KONTORA_TASK}
+    base = {"engine": engine_name, "model": use_task}
     if not (KONTORA_DIR / "scripts" / "razbor" / "modeli.py").is_file():
         return {**base, "ok": False, "error": f"Kontora model table not found in {KONTORA_DIR}"}
     env = os.environ.copy()
     env["CMC_DISABLED"] = "1"
+    schema_path = ""
     try:
+        if json_schema is not None:
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8", delete=False) as tf:
+                json.dump(json_schema, tf, ensure_ascii=False)
+                schema_path = tf.name
         proc = subprocess.run(
             [UV_BIN, "run", "--directory", str(KONTORA_DIR), "python", "-c", _CHILD,
-             KONTORA_TASK, str(timeout)],
+             use_task, str(timeout), schema_path],
             input=prompt, capture_output=True, text=True, timeout=timeout * 2 + 60, env=env,
         )
     except subprocess.TimeoutExpired:
         return {**base, "ok": False, "error": f"timeout after {timeout * 2 + 60}s"}
     except OSError as exc:
         return {**base, "ok": False, "error": str(exc)[-500:]}
+    finally:
+        if schema_path:
+            try:
+                Path(schema_path).unlink(missing_ok=True)
+            except OSError:
+                pass
     try:
         data = json.loads(proc.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):
@@ -63,7 +86,7 @@ def run_kontora(prompt: str, cwd: Path, *, timeout: int | None = None) -> dict:
     return {
         **base,
         "ok": ok,
-        "model": data.get("model") or KONTORA_TASK,
+        "model": data.get("model") or use_task,
         "text": text,
         "duration_s": round(time() - started, 1),
         "error": None if ok else str(data.get("error") or "empty Kontora response")[-500:],

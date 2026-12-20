@@ -17,11 +17,17 @@ from memory_contract import redact_sensitive
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = TOOL_ROOT / "engine.json"
-ENGINES = ("haiku", "luna", "grok", "qwen")
+ENGINES = ("haiku", "luna", "grok", "qwen", "kontora")
 # Engines tried only when asked for by name (prefer/engine/fallback), never as a generic tail.
-OPT_IN_ENGINES = ("qwen",)
+OPT_IN_ENGINES = ("qwen", "kontora")
 COOLDOWN_PATH = TOOL_ROOT / ".engine-cooldown.json"
 LIMIT_COOLDOWN_S = int(os.environ.get("CMC_LIMIT_COOLDOWN_S", str(3 * 60 * 60)))
+BILLING_COOLDOWN_S = int(os.environ.get("CMC_BILLING_COOLDOWN_S", str(24 * 60 * 60)))
+BILLING_MARKERS = (
+    "can't use your", "plan has ended", "payment is past due",
+    "settings/billing", "credit balance is too low", "insufficient_quota",
+    "402 payment required",
+)
 LIMIT_MARKERS = (
     "usage limit", "usage_limit", "rate limit", "rate_limit",
     "5-hour limit", "weekly limit", "quota", "too many requests",
@@ -30,9 +36,18 @@ LIMIT_MARKERS = (
 LIMIT_RETRY_BUFFER_S = 120
 
 
+def is_billing_error(error: str | None) -> bool:
+    if not error:
+        return False
+    low = str(error).lower()
+    return any(marker in low for marker in BILLING_MARKERS)
+
+
 def is_limit_error(error: str | None) -> bool:
     if not error:
         return False
+    if is_billing_error(error):
+        return True
     low = str(error).lower()
     return any(marker in low for marker in LIMIT_MARKERS)
 
@@ -43,6 +58,8 @@ def parse_limit_reset(error: str | None, now: float | None = None) -> float | No
         return None
     text = str(error)
     now_ts = time() if now is None else now
+    if is_billing_error(text):
+        return now_ts + BILLING_COOLDOWN_S
     now_dt = datetime.fromtimestamp(now_ts).astimezone()
 
     # Claude: "You've hit your 5-hour limit · resets 11:30pm (America/Buenos_Aires)"
@@ -101,14 +118,14 @@ def any_engine_ready() -> bool:
         primary, fallback = load_engines()
     except ValueError:
         return True
-    chain = [e for e in (primary, fallback, *ENGINES) if e in ENGINES and e not in OPT_IN_ENGINES and not _disabled(e)]
+    chain = [e for e in (primary, fallback, *ENGINES) if e in ENGINES and (e in (primary, fallback) or e not in OPT_IN_ENGINES) and not _disabled(e)]
     if not chain:
         return False
     return any(not _cooling(e) for e in chain)
 
 
 MODELS_REGISTRY = Path(os.environ.get("CMC_MODELS_REGISTRY", str(Path.home() / ".agents" / "models.json")))
-ENGINE_PROVIDER = {"haiku": "claude", "luna": "codex", "grok": "grok", "qwen": "go"}
+ENGINE_PROVIDER = {"haiku": "claude", "luna": "codex", "grok": "grok", "qwen": "go", "kontora": "kontora"}
 
 
 def _disabled(engine: str) -> bool:
@@ -200,6 +217,9 @@ def _run(engine: str, prompt: str, cwd: Path, max_turns: int, tools: tuple[str, 
     if engine == "qwen":
         from kontora_client import run_kontora
         return run_kontora(prompt, cwd)
+    if engine == "kontora":
+        from kontora_client import run_kontora
+        return run_kontora(prompt, cwd, task="wiki-sborka", engine_name="kontora", json_schema=json_schema)
     if engine == "luna":
         from luna_client import run_luna
         return run_luna(prompt, cwd, writable=False)

@@ -134,6 +134,48 @@ class ModelClientTests(unittest.TestCase):
         expected = datetime(2026, 12, 8, 23, 32, tzinfo=timezone(timedelta(hours=-3))).timestamp()
         self.assertEqual(reset_ts, expected)
 
+    def test_billing_outage_cools_engine_for_24_hours(self):
+        err = "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due"
+        self.assertTrue(model_client.is_billing_error(err))
+        self.assertTrue(model_client.is_limit_error(err))
+        now_ts = 1_797_700_000.0
+        self.assertEqual(model_client.parse_limit_reset(err, now=now_ts), now_ts + 24 * 3600)
+
+    def test_kontora_engine_runs_wiki_sborka_with_json_schema_and_wiki_context(self):
+        kontora_client = importlib.import_module("kontora_client")
+        schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts" / "razbor").mkdir(parents=True)
+            (root / "scripts" / "razbor" / "modeli.py").write_text("")
+            config = root / "engine.json"
+            config.write_text(json.dumps({
+                "engine": "kontora",
+                "wiki_context_roots": [str(root)],
+                "wiki_context_engines": ["grok", "luna", "haiku", "kontora"],
+            }))
+            with patch.object(model_client, "CONFIG_PATH", config):
+                self.assertEqual(["kontora", "haiku", "luna", "grok"], model_client.engine_chain())
+                self.assertTrue(model_client.wiki_context_allowed(root / "proj"))
+            seen = {}
+
+            def fake_run(cmd, **kwargs):
+                seen["cmd"] = cmd
+                seen["schema_exists"] = bool(cmd[-1]) and Path(cmd[-1]).is_file()
+                return type("P", (), {
+                    "stdout": json.dumps({"ok": True, "text": '{"ok": true}', "model": "agy/gemini-4-hydrogen-low"}),
+                    "stderr": "",
+                    "returncode": 0,
+                })()
+
+            with patch.object(kontora_client, "KONTORA_DIR", root), \
+                 patch.object(kontora_client.subprocess, "run", side_effect=fake_run):
+                res = model_client._run("kontora", "merge", root, 2, (), json_schema=schema)
+            self.assertTrue(res["ok"])
+            self.assertEqual("kontora", res["engine"])
+            self.assertIn("wiki-sborka", seen["cmd"])
+            self.assertTrue(seen["schema_exists"])
+
 
 if __name__ == "__main__":
     unittest.main()
