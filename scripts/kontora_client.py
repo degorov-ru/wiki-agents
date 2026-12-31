@@ -1,6 +1,6 @@
 """Chat digests through the Kontora model table (task "pereskaz": Qwen4 Max, then Neon low).
 
-Reuses Kontora's scripts/razbor/modeli.py: model versions, limits and the call log
+Reuses Kontora's scripts/core/modeli.py: model versions, limits and the call log
 (.cmc/models/calls.jsonl) live there. Without Kontora this engine just fails and the
 next memory engine is tried.
 """
@@ -25,7 +25,7 @@ UV_BIN = os.environ.get("CMC_UV_BIN") or shutil.which("uv") or str(Path.home() /
 # so model_client cools the engine down until the reported reset.
 _CHILD = r"""
 import json, sys
-sys.path.insert(0, "scripts/razbor")
+sys.path.insert(0, "scripts/core")
 import modeli
 task, timeout = sys.argv[1], int(sys.argv[2])
 schema = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
@@ -52,7 +52,7 @@ def run_kontora(
     use_task = task or KONTORA_TASK
     started = time()
     base = {"engine": engine_name, "model": use_task}
-    if not (KONTORA_DIR / "scripts" / "razbor" / "modeli.py").is_file():
+    if not (KONTORA_DIR / "scripts" / "core" / "modeli.py").is_file():
         return {**base, "ok": False, "error": f"Kontora model table not found in {KONTORA_DIR}"}
     env = os.environ.copy()
     env["CMC_DISABLED"] = "1"
