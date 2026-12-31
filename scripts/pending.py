@@ -171,6 +171,9 @@ def _spawn_flush(context_file: Path, flush_id: str, project_dir: Path):
     # Marker inherited by detached memory jobs.
     env["CLAUDE_INVOKED_BY"] = "memory_flush"
     env["CMC_PROJECT_DIR"] = str(project_dir)
+    # T3 Code SIGKILLs every process carrying this marker when a Claude chat closes,
+    # even after the double fork below. The flush must outlive the chat.
+    env.pop("T3CODE_CLAUDE_CLI", None)
 
     if sys.platform == "win32":
         return subprocess.Popen(
