@@ -73,8 +73,8 @@ class ModelClientTests(unittest.TestCase):
         kontora_client = importlib.import_module("kontora_client")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / 'scripts' / 'razbor').mkdir(parents=True)
-            (root / 'scripts' / 'razbor' / 'modeli.py').write_text('')
+            (root / 'scripts' / 'core').mkdir(parents=True)
+            (root / 'scripts' / 'core' / 'modeli.py').write_text('')
             done = lambda out: type('P', (), {'stdout': out, 'stderr': '', 'returncode': 0})()
             with patch.object(kontora_client, 'KONTORA_DIR', root), \
                  patch.object(kontora_client.subprocess, 'run', return_value=done(
@@ -146,8 +146,8 @@ class ModelClientTests(unittest.TestCase):
         schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "scripts" / "razbor").mkdir(parents=True)
-            (root / "scripts" / "razbor" / "modeli.py").write_text("")
+            (root / "scripts" / "core").mkdir(parents=True)
+            (root / "scripts" / "core" / "modeli.py").write_text("")
             config = root / "engine.json"
             config.write_text(json.dumps({
                 "engine": "kontora",
